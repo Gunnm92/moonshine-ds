@@ -344,7 +344,15 @@ propriétés.
   `ds5-low-latency` : haptiques HD ressenties dans God of War et RIDE 6
   (RIDE 6 : jusqu'à ~4 900 paquets / 5 s, crête ~30 000). Un arrêt des
   haptiques constaté une fois dans RIDE 6, non reproduit.
-- [ ] Mesurer la latence (`tests/latency/measure.py` de ds5-usbip) contre
-  sunshine-ds (~29 ms) ; haut-parleur à vérifier (FC 27).
+- [x] **Latence mesurée (01/12, 21 h 15)** : `measure.py --target moonshine`
+  (ds5-usbip ; départ = sonde de Moonshine `MOONSHINE_DS_PROBE` à la prise
+  sur la sortie DualSense, arrivée = usbmon du dongle sur AIBox), client
+  `ds5-low-latency` : 20/20 médiane 22,1 ms, puis **60/60 médiane 21,2 ms**
+  (15,3-26,1, écart-type 3,3), contre ~29 ms pour sunshine-ds (même méthode,
+  départ au moniteur PipeWire de la sortie DualSense). Gain ~8 ms : plus de
+  passage ALSA → vhci → USB/IP → libvirtualhid. L'étalement (~10 ms en dents
+  de scie) vient de l'horloge du serveur Pulse à 200 Hz (blocs de 5 ms) :
+  piste, une horloge à 1 kHz pour la sortie DualSense.
+- [ ] Haut-parleur à vérifier (FC 27).
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.

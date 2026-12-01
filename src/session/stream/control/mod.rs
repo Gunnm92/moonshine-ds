@@ -564,6 +564,7 @@ async fn run_control_loop(
 	let audio_rx = dualsense_audio::enabled().then(dualsense_audio::register);
 	let mut forwarder = Forwarder::default();
 	let mut audio_stats = AudioStats::default();
+	let mut probe = dualsense_audio::BurstProbe::enabled().then(dualsense_audio::BurstProbe::default);
 
 	// Sequence number of feedback messages.
 	let mut sequence_number = 0u32;
@@ -614,6 +615,9 @@ async fn run_control_loop(
 			let owner = dualsense_audio::owner(dualsense_audio::CONTROLLER);
 			while let Ok(chunk) = audio_rx.try_recv() {
 				audio_stats.chunks += 1;
+				if let Some(probe) = &mut probe {
+					probe.feed(&chunk);
+				}
 				let peak = |samples: &[i16]| samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
 				audio_stats.haptics_peak = audio_stats.haptics_peak.max(peak(&chunk.haptics));
 				audio_stats.speaker_peak = audio_stats.speaker_peak.max(peak(&chunk.speaker));

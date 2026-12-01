@@ -50,6 +50,8 @@ pub(crate) struct DualSenseAudioChunk {
 	pub frames: usize,
 	/// A DualSense stream was opened since the previous chunk.
 	pub restart: bool,
+	/// When the Pulse server took the chunk from the sink (latency probe).
+	pub at: std::time::SystemTime,
 }
 
 impl DualSenseAudioChunk {
@@ -67,6 +69,39 @@ impl DualSenseAudioChunk {
 			haptics,
 			frames,
 			restart,
+			at: std::time::SystemTime::now(),
+		}
+	}
+}
+
+/// Latency probe (env `MOONSHINE_DS_PROBE`): logs the start of each haptic burst, a sample of
+/// channels 3-4 above 500 after at least 100 ms below, dated at the tap. Mirrors the departure
+/// probe of ds5-usbip's tests/latency (steambox_monitor.py).
+#[derive(Default)]
+pub(crate) struct BurstProbe {
+	quiet_frames: usize,
+}
+
+impl BurstProbe {
+	pub fn enabled() -> bool {
+		std::env::var_os("MOONSHINE_DS_PROBE").is_some()
+	}
+
+	pub fn feed(&mut self, chunk: &DualSenseAudioChunk) {
+		for (i, frame) in chunk.haptics.chunks_exact(2).enumerate() {
+			if frame[0].unsigned_abs() > 500 || frame[1].unsigned_abs() > 500 {
+				if self.quiet_frames >= 4800 {
+					let at = chunk.at + std::time::Duration::from_secs_f64(i as f64 / 48000.0);
+					let t = at
+						.duration_since(std::time::UNIX_EPOCH)
+						.unwrap_or_default()
+						.as_secs_f64();
+					tracing::info!("moonshine-ds: probe burst t={t:.6}");
+				}
+				self.quiet_frames = 0;
+			} else {
+				self.quiet_frames = self.quiet_frames.saturating_add(1);
+			}
 		}
 	}
 }
@@ -325,6 +360,7 @@ mod tests {
 			haptics: vec![haptics; frames * 2],
 			frames,
 			restart,
+			at: std::time::SystemTime::now(),
 		}
 	}
 
