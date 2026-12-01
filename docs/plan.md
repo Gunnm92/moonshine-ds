@@ -355,6 +355,44 @@ propriétés.
   piste, une horloge à 1 kHz pour la sortie DualSense. Les impulsions de
   mesure (20 ms, 16000) se sentent à peine ; 5 impulsions de 300 ms à 28000
   ont été nettement ressenties (chaîne validée de bout en bout).
-- [ ] Haut-parleur à vérifier (FC 27).
+- [ ] **Haut-parleur : rien entendu (01/12, 21 h 30).** Script : 3 bips
+  440 Hz sur FL/FR (`pacat` dans la sortie DualSense) ; Moonshine envoie bien
+  les `0x5602` (80 paquets / 5 s, crête 12000, `owner=7`, négociation
+  speaker=true). Volume du haut-parleur du client par défaut (100 %).
+  Conditions de rejet du client relues (propriétaire, plancher de génération
+  remis à zéro à chaque session, génération, séquence, position, format) : nos
+  paquets semblent conformes. Journal du client introuvable sur AIBox (sortie
+  vers une socket du lanceur). **Prochain test** : le haut-parleur avec le
+  même client `ds5-low-latency` sous SteamBox/sunshine-ds (validé le 29/11
+  avec le client Nonary d'origine, pas revérifié depuis ds5.3). S'il échoue
+  aussi → problème côté client ; sinon comparer les paquets de sunshine-ds.
+
+## Reprise (après le 01/12)
+
+Conteneur d'essai `moonshine-test` **arrêté** (pas supprimé) :
+`docker start moonshine-test` (après `modprobe vhci-hcd` si l'hôte a redémarré,
+SteamBox arrêté : mêmes ports). Recréation :
+`test-local/start-container.sh` (options alignées sur SteamBox : `--ipc host`,
+règles cgroup 13/226/242/116, `systempaths=unconfined`, runtime nvidia,
+home = `/mnt/cache/appdata/steambox`). Lancement : `test-local/run-test.sh`
+(second `/proc`, groupe input de l'hôte, udevd, `MOONSHINE_DS_SINK=1`,
+`MOONSHINE_DS_PROBE=1`, journaux `info,moonshine=debug`).
+Compilation : conteneur jetable `archlinux:latest` (volumes `moonshine-cargo`,
+`moonshine-target`, 8 tâches max), binaire copié dans `target-out/`.
+Configuration de Moonshine dans `/config/.config/moonshine/config.toml` de
+SteamBox : `[stream.control.gamepad] dualsense = "usbip"`, appli d'essai
+« Steam DS » (`host_gamepads`, inutile depuis la phase 2, à retirer).
+Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
+(dépôt ds5-usbip), session Steam ouverte sans jeu.
+
+À faire, dans l'ordre :
+1. Haut-parleur (test ci-dessus sous SteamBox).
+2. Horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
+   de 5 ms).
+3. Sortie DualSense normale (créée avec `dualsense = "usbip"`, une par
+   manette, plus de `MOONSHINE_DS_SINK`), sonde et relevé en `debug`.
+4. Rumble à 0 envoyé en boucle par God of War : dédoublonner avant d'envoyer
+   au client.
+5. Phase 5 : SteamBox sur Moonshine.
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.
