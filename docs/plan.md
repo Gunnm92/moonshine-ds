@@ -402,5 +402,13 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
 4. Rumble à 0 envoyé en boucle par God of War : dédoublonner avant d'envoyer
    au client.
 5. Phase 5 : SteamBox sur Moonshine.
+6. PR amont hgaiser/moonshine#215 (ouverte le 13/09, BSD-2) : dédoublonnage et
+   retours non bloquants repris le 01/12 ; restent à reprendre ou à récupérer
+   à sa fusion : file d'entrée manette 10 → 64, messages de contrôle
+   illisibles ignorés (au lieu de couper la session), pavé tactile piloté par
+   les événements tactiles de Moonlight, MAC complète des manettes virtuelles,
+   règle udev (libinput ignore les manettes virtuelles). Son option
+   `playstation_connection = "usb"` dépend d'un fork d'inputtino ; sans objet
+   avec `dualsense = "usbip"`.
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.
