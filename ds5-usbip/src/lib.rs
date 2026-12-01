@@ -7,6 +7,7 @@ pub mod descriptors;
 pub mod device;
 pub mod local;
 pub mod log;
+pub mod pad;
 pub mod protocol;
 pub mod session;
 pub mod vhci;
