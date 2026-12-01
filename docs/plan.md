@@ -352,7 +352,9 @@ propriétés.
   départ au moniteur PipeWire de la sortie DualSense). Gain ~8 ms : plus de
   passage ALSA → vhci → USB/IP → libvirtualhid. L'étalement (~10 ms en dents
   de scie) vient de l'horloge du serveur Pulse à 200 Hz (blocs de 5 ms) :
-  piste, une horloge à 1 kHz pour la sortie DualSense.
+  piste, une horloge à 1 kHz pour la sortie DualSense. Les impulsions de
+  mesure (20 ms, 16000) se sentent à peine ; 5 impulsions de 300 ms à 28000
+  ont été nettement ressenties (chaîne validée de bout en bout).
 - [ ] Haut-parleur à vérifier (FC 27).
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.
