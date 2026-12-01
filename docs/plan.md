@@ -33,7 +33,7 @@ Règle : ne pas sauter la phase 0. Chaque phase a ses critères de validation.
 
 | Correctif sunshine-ds | Dans moonshine-ds |
 |---|---|
-| libvirtualhid `UsbipGamepad` + ds5-usbip | Phases 1-2 (interface C de ds5-usbip, appelée depuis Rust) |
+| libvirtualhid `UsbipGamepad` + ds5-usbip | Phases 1-2 (portage en Rust de ds5-usbip, décidé le 01/12) |
 | `0001` destination RTP automatique, `0008` choix de la voie | Abandonnés (01/12) : pas de RTP, le fork moonlight-qt est exigé |
 | `0002`/`0006` page DualSense | Phase 4 (réglages TOML + interface web de Moonshine) |
 | `0003` recréer une manette dont le profil change | Phase 2 (à vérifier dans `gamepad.rs`) |
@@ -87,20 +87,37 @@ But : lever les inconnues avant de rien porter.
 Validation : un compte rendu dans ce fichier, avec pour chaque point une
 réponse oui/non et ses chiffres ; choix du chemin du son (4a, 4b, ou autre).
 
-## Phase 1 — Interface C de ds5-usbip et crate Rust
+## Phase 1 — Portage de ds5-usbip en Rust
 
-1. Dans **ds5-usbip** : une interface C stable (`ds5usbip.h`, `extern "C"`)
-   au-dessus de `src/usbip/` : créer la manette, l'attacher à un port vhci
-   libre, envoyer un rapport d'entrée, rappels pour les rapports de sortie
-   (vibrations, gâchettes, LED) et pour le PCM (blocs de 1 ms), détacher.
-   Tests dans ds5-usbip.
-2. Dans **moonshine-ds** : une crate `ds5-usbip-sys` (compilée avec `cc`
-   depuis un sous-module ou une archive de ds5-usbip) et une enveloppe Rust
-   sûre (`Drop` détache).
+Décidé le 01/12 : **portage en Rust** plutôt qu'une interface C au-dessus du
+C++. sunshine-ds étant appelé à disparaître, la bibliothèque C++ n'aurait plus
+que Moonshine comme utilisateur ; un module Rust (BSD-2) évite deux langages
+et reste proposable en amont. ds5-usbip devient la **référence figée** (plus
+de nouvelles fonctions) : on le relit pour porter, on s'en sert pour comparer.
 
-Validation : un exemple Rust crée la DualSense USB/IP dans un conteneur avec
-`vhci_hcd.0` ; `lsusb`, `hidraw` et la carte son apparaissent, puis
-disparaissent à la fermeture.
+Source (`ds5-usbip/src/usbip/`, ~2 100 lignes) : `usbip_protocol.hpp`,
+`usbip_session.cpp`, `dualsense_device.cpp`, `dualsense_descriptors.hpp`,
+`vhci.cpp`. `haptics_rtp.cpp` (~300 lignes) **n'est pas porté** (pas de RTP).
+
+1. Crate `ds5-usbip` dans l'espace de travail moonshine-ds (`ds5-usbip/`) :
+   - protocole USB/IP (en-têtes, `CMD_SUBMIT`/`RET_SUBMIT`, `UNLINK`,
+     transferts isochrones) ;
+   - modèle de la DualSense : descripteurs recopiés tels quels, requêtes
+     standard, HID (`GET/SET_REPORT`, rapports de fonction) et audio ;
+     rapports d'entrée ; rapports de sortie → rappel (vibrations, gâchettes,
+     LED) ; PCM reçu → rappel en blocs de 1 ms (4 canaux, 48 kHz) ;
+   - attache au `vhci` (port libre, `socketpair`, `attach`/`detach` dans
+     sysfs) ; `Drop` détache.
+2. Tests : tests unitaires (analyse des requêtes, descripteurs, rapports) ;
+   test client USB/IP de ds5-usbip (`tests/usbip_client_test.py`) rejoué
+   contre la version Rust pour comparer les réponses à la version C++.
+3. Un petit outil `ds5-usbip-local` en Rust (équivalent de l'outil C++) pour
+   l'essai en conteneur.
+
+Validation : l'outil Rust crée la DualSense USB/IP dans le conteneur d'essai
+(`vhci_hcd.0`) ; `lsusb`, `hidraw` et la carte son apparaissent puis
+disparaissent à l'arrêt ; un son joué sur la carte arrive bien dans le rappel
+PCM (`--dump`), comme avec l'outil C++.
 
 ## Phase 2 — DualSense USB/IP dans Moonshine
 
@@ -295,4 +312,4 @@ propriétés.
 - [x] Phase 0 (01/12) : 0.1, 0.2, 0.3, 0.5, 0.6 faits ; 0.4 partiel (Wine
   voit la sortie DualSense ; test du flux 4 canaux reporté en phase 2, il
   faut une seule DualSense USB/IP).
-- [ ] Phase 1 : interface C de ds5-usbip + crate Rust.
+- [ ] Phase 1 : portage de ds5-usbip en Rust (crate `ds5-usbip`).
