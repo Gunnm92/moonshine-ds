@@ -21,7 +21,7 @@ use self::{
 	mouse::{MouseButton, MouseMoveAbsolute, MouseMoveRelative, MouseScrollHorizontal, MouseScrollVertical},
 };
 
-use crate::session::stream::control::FeedbackCommand;
+use crate::session::stream::control::feedback::{Feedback, RumbleCommand};
 use crate::session::stream::dualsense_audio::{self, SpeakerBinding};
 
 pub(crate) mod gamepad;
@@ -144,7 +144,9 @@ impl InputEvent {
 
 pub(crate) struct InputHandler {
 	compositor: CompositorInput,
-	gamepad_tx: mpsc::Sender<(InputEvent, mpsc::Sender<FeedbackCommand>)>,
+	gamepad_tx: mpsc::Sender<InputEvent>,
+	/// Latest feedback to send back to the client.
+	pub(crate) feedback: Arc<Feedback>,
 }
 
 impl InputHandler {
@@ -155,6 +157,8 @@ impl InputHandler {
 		device_tag: String,
 	) -> Result<Self, ()> {
 		let (gamepad_tx, gamepad_rx) = mpsc::channel(10);
+		let feedback = Arc::new(Feedback::default());
+		let gamepad_feedback = feedback.clone();
 
 		std::thread::spawn(move || {
 			let rt = tokio::runtime::Builder::new_current_thread()
@@ -166,16 +170,27 @@ impl InputHandler {
 				let local = tokio::task::LocalSet::new();
 				local
 					.run_until(async move {
-						run_gamepad_handler(gamepad_rx, stop_session_manager, gamepad_config, device_tag).await;
+						run_gamepad_handler(
+							gamepad_rx,
+							gamepad_feedback,
+							stop_session_manager,
+							gamepad_config,
+							device_tag,
+						)
+						.await;
 					})
 					.await;
 			});
 		});
 
-		Ok(Self { compositor, gamepad_tx })
+		Ok(Self {
+			compositor,
+			gamepad_tx,
+			feedback,
+		})
 	}
 
-	async fn handle_input(&self, event: InputEvent, feedback: mpsc::Sender<FeedbackCommand>) -> Result<(), ()> {
+	async fn handle_input(&self, event: InputEvent) -> Result<(), ()> {
 		match event {
 			InputEvent::KeyDown(key) => {
 				if let Some(code) = key.to_linux_keycode() {
@@ -257,7 +272,7 @@ impl InputHandler {
 			// Gamepad events: forward to gamepad handler thread.
 			gamepad_event => {
 				self.gamepad_tx
-					.send((gamepad_event, feedback))
+					.send(gamepad_event)
 					.await
 					.map_err(|e| tracing::warn!("Failed to send gamepad event: {e}"))?;
 			},
@@ -265,9 +280,9 @@ impl InputHandler {
 		Ok(())
 	}
 
-	pub async fn handle_raw_input(&self, event: &[u8], feedback: mpsc::Sender<FeedbackCommand>) -> Result<(), ()> {
+	pub async fn handle_raw_input(&self, event: &[u8]) -> Result<(), ()> {
 		let event = InputEvent::from_bytes(event)?;
-		self.handle_input(event, feedback).await
+		self.handle_input(event).await
 	}
 }
 
@@ -279,9 +294,8 @@ struct GamepadSlot {
 	/// Hold-to-Home button remap state machine.
 	remap: HoldToHome,
 
-	/// Channel to send feedback commands (rumble, LED, trigger effects, motion)
-	/// back to the client.
-	feedback_tx: mpsc::Sender<FeedbackCommand>,
+	/// Latest feedback (rumble, LED, trigger effects, motion) to send back to the client.
+	feedback: Arc<Feedback>,
 
 	/// Gamepad index assigned by the client (0-15).
 	index: u8,
@@ -303,16 +317,16 @@ struct GamepadSlot {
 impl GamepadSlot {
 	async fn new(
 		info: &GamepadInfo,
-		feedback_tx: mpsc::Sender<FeedbackCommand>,
+		feedback: Arc<Feedback>,
 		config: &GamepadConfig,
 		timer_wake: Arc<Notify>,
 		device_tag: &str,
 	) -> Result<Self, ()> {
-		let gamepad = Gamepad::new(info, feedback_tx.clone(), device_tag, config).await?;
+		let gamepad = Gamepad::new(info, feedback.clone(), device_tag, config).await?;
 		Ok(Self {
 			gamepad,
 			remap: HoldToHome::new(config),
-			feedback_tx,
+			feedback,
 			index: info.index,
 			timer_wake,
 			home_rumble_intensity: config.home_button.rumble_intensity,
@@ -375,18 +389,17 @@ impl GamepadSlot {
 	}
 
 	fn send_rumble(&self, low_frequency: u16, high_frequency: u16) {
-		let _ = self.feedback_tx.try_send(FeedbackCommand::Rumble(
-			crate::session::stream::control::feedback::RumbleCommand {
-				id: self.index as u16,
-				low_frequency,
-				high_frequency,
-			},
-		));
+		self.feedback.rumble(RumbleCommand {
+			id: self.index as u16,
+			low_frequency,
+			high_frequency,
+		});
 	}
 }
 
 async fn run_gamepad_handler(
-	mut command_rx: mpsc::Receiver<(InputEvent, mpsc::Sender<FeedbackCommand>)>,
+	mut command_rx: mpsc::Receiver<InputEvent>,
+	feedback: Arc<Feedback>,
 	stop_session_manager: ShutdownManager<SessionShutdownReason>,
 	gamepad_config: GamepadConfig,
 	device_tag: String,
@@ -402,7 +415,7 @@ async fn run_gamepad_handler(
 	let timer_wake_for_timer = timer_wake.clone();
 	tokio::task::spawn_local(run_timer_task(gamepads_timer, timer_wake_for_timer));
 
-	while let Ok(Some((command, feedback_tx))) = stop_session_manager.wrap_cancel(command_rx.recv()).await {
+	while let Ok(Some(command)) = stop_session_manager.wrap_cancel(command_rx.recv()).await {
 		match command {
 			InputEvent::GamepadInfo(gamepad) => {
 				tracing::debug!("Gamepad info: {gamepad:?}");
@@ -421,11 +434,18 @@ async fn run_gamepad_handler(
 				};
 
 				if needs_create
-					&& let Ok(new_slot) =
-						GamepadSlot::new(&gamepad, feedback_tx, &gamepad_config, timer_wake.clone(), &device_tag).await
+					&& let Ok(new_slot) = GamepadSlot::new(
+						&gamepad,
+						feedback.clone(),
+						&gamepad_config,
+						timer_wake.clone(),
+						&device_tag,
+					)
+					.await
 				{
 					let mut gamepads = gamepads.lock().await;
 					gamepads[idx] = Some(new_slot);
+					feedback.forget(gamepad.index as u16);
 					tracing::info!("Gamepad {} connected.", gamepad.index);
 				}
 			},
@@ -515,7 +535,7 @@ async fn run_gamepad_handler(
 					let synthetic_info = GamepadInfo::default_for_index(gamepad_update.index as u8);
 					if let Ok(new_slot) = GamepadSlot::new(
 						&synthetic_info,
-						feedback_tx.clone(),
+						feedback.clone(),
 						&gamepad_config,
 						timer_wake.clone(),
 						&device_tag,
@@ -524,6 +544,7 @@ async fn run_gamepad_handler(
 					{
 						let mut gamepads = gamepads.lock().await;
 						gamepads[idx] = Some(new_slot);
+						feedback.forget(gamepad_update.index);
 					}
 				}
 
@@ -546,6 +567,7 @@ async fn run_gamepad_handler(
 					if slot.is_some() && gamepad_update.active_gamepad_mask & (1 << i) == 0 {
 						tracing::debug!("Gamepad {} disconnected.", i);
 						*slot = None;
+						feedback.forget(i as u16);
 					}
 				}
 			},

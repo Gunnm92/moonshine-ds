@@ -395,7 +395,16 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
 
 À faire, dans l'ordre :
 1. ~~Haut-parleur~~ : fait le 01/12 au soir.
-2. Horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
+2. ~~Horloge 1 kHz~~, ~~sortie DualSense par réglage~~, ~~dédoublonnage~~ : faits
+   le 01/12 au soir (5 000 blocs / 5 s, haptiques validées dans God of War).
+   **Piège** : le majeur de `hidraw` est dynamique (242 → 240 après le
+   redémarrage d'Unraid du 01/12) ; règle cgroup `c 242:*` périmée → `EPERM`,
+   wsquashfs-launcher passe en XInput (« /dev/hidraw5 illisible »), le jeu se
+   rabat sur la vibration classique. `test-local/start-container.sh` lit
+   désormais le majeur ; **le modèle Unraid de SteamBox doit passer à
+   `c 240:* rmw`** (à revérifier après chaque redémarrage :
+   `grep hidraw /proc/devices`).
+   Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
    de 5 ms).
 3. Sortie DualSense normale (créée avec `dualsense = "usbip"`, une par
    manette, plus de `MOONSHINE_DS_SINK`), sonde et relevé en `debug`.

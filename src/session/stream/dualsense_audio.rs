@@ -1,6 +1,6 @@
-//! DualSense audio forwarding to the Moonlight client (moonshine-ds, test gate `MOONSHINE_DS_SINK`).
+//! DualSense audio forwarding to the Moonlight client (moonshine-ds).
 //!
-//! The Pulse server turns each clock tick of the DualSense sink into a [`DualSenseAudioChunk`] and
+//! The Pulse server turns each 1 kHz tick of the DualSense sink (48 frames) into a [`DualSenseAudioChunk`] and
 //! hands it over with [`try_send`]. The control loop takes the chunks off the receiver returned by
 //! [`register`], turns them into packets with a [`Forwarder`], and sends them on ENet channel 8.
 //!
@@ -32,16 +32,16 @@ const MAX_CONTROLLERS: usize = 16;
 const MAX_PACKET_FRAMES: usize = 240;
 /// One haptics packet carries 1 ms of audio at 48 kHz.
 const HAPTICS_FRAMES_PER_PACKET: usize = 48;
-/// 120 frames (2.5 ms): a 0x5602 packet of 240 frames is 1020 bytes once encrypted, above what
-/// tokio-enet sends unfragmented on an unreliable channel (888 bytes with the default MTU). The
-/// client accepts 1..=240 frames per packet.
-const SPEAKER_FRAMES_PER_PACKET: usize = 120;
+/// Largest speaker packet: 120 frames (2.5 ms). A 0x5602 packet of 240 frames is 1020 bytes once
+/// encrypted, above what tokio-enet sends unfragmented on an unreliable channel (888 bytes with the
+/// default MTU). The client accepts 1..=240 frames per packet. A tick of 48 frames is one packet.
+const SPEAKER_MAX_FRAMES_PER_PACKET: usize = 120;
 const HAPTICS_HEADER_LEN: usize = 12;
 const SPEAKER_HEADER_LEN: usize = 32;
 /// Silence this long means the speaker stream restarts with a new generation.
 const GENERATION_GAP: Duration = Duration::from_millis(500);
-/// Chunks queued between the audio clock and the control loop (320 ms at 200 Hz).
-const CHANNEL_CAPACITY: usize = 64;
+/// Chunks queued between the audio clock and the control loop (256 ms at 1 kHz).
+const CHANNEL_CAPACITY: usize = 256;
 
 /// One clock tick of the DualSense sink, already converted to S16.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,9 +121,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 	mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Whether the DualSense test sink is enabled.
-pub(crate) fn enabled() -> bool {
-	std::env::var_os("MOONSHINE_DS_SINK").is_some()
+/// Whether the DualSense sink is enabled: by `gamepad.dualsense = "usbip"` (`configured`), or by
+/// the test override `MOONSHINE_DS_SINK`.
+pub(crate) fn enabled(configured: bool) -> bool {
+	configured || std::env::var_os("MOONSHINE_DS_SINK").is_some()
 }
 
 /// Makes a new session's chunk queue the target of [`try_send`], and forgets old owners.
@@ -324,11 +325,11 @@ impl Forwarder {
 			}
 		}
 		if let Some(owner) = owner.filter(|_| speaker_on) {
-			for (index, block) in chunk.speaker.chunks(SPEAKER_FRAMES_PER_PACKET * 2).enumerate() {
+			for (index, block) in chunk.speaker.chunks(SPEAKER_MAX_FRAMES_PER_PACKET * 2).enumerate() {
 				if is_silent(block) {
 					continue;
 				}
-				let position = self.position + (index * SPEAKER_FRAMES_PER_PACKET) as u64;
+				let position = self.position + (index * SPEAKER_MAX_FRAMES_PER_PACKET) as u64;
 				let discontinuity = !self.speaker_started;
 				if let Some(packet) = speaker_packet(
 					CONTROLLER,
@@ -558,6 +559,71 @@ mod tests {
 		let body = &bound[0][4..];
 		assert_eq!(u64_at(body, 12), 240, "position counts the unbound tick");
 		assert_eq!(u16::from_le_bytes([body[22], body[23]]), 1, "first sent packet");
+	}
+
+	#[test]
+	fn a_1khz_tick_is_one_haptics_and_one_speaker_packet() {
+		let mut forwarder = Forwarder::default();
+		let packets = forwarder.packets(&chunk(48, 100, 100, true), Instant::now(), BOTH, Some(7));
+		let types: Vec<u16> = packets.iter().map(|p| packet_type(p)).collect();
+		assert_eq!(types, [0x5601, 0x5602]);
+
+		let speaker = &packets[1][4..];
+		assert_eq!(u16::from_le_bytes([speaker[20], speaker[21]]), 48, "frames of the tick");
+		assert_eq!(u64_at(speaker, 12), 0, "first position of the generation");
+		assert_eq!(
+			u16::from_le_bytes([speaker[22], speaker[23]]),
+			1,
+			"first packet of the generation"
+		);
+		let haptics = &packets[0][4..];
+		assert_eq!(u16::from_le_bytes([haptics[8], haptics[9]]), 48, "frames of the tick");
+	}
+
+	#[test]
+	fn positions_and_sequences_run_on_across_1khz_ticks() {
+		let mut forwarder = Forwarder::default();
+		let now = Instant::now();
+		forwarder.packets(&chunk(48, 100, 100, true), now, BOTH, Some(7));
+		for tick in 1..=20u32 {
+			let packets = forwarder.packets(&chunk(48, 100, 100, false), now, BOTH, Some(7));
+			let speaker = &packets.last().unwrap()[4..];
+			assert_eq!(u64_at(speaker, 12), 48 * tick as u64, "position of tick {tick}");
+			assert_eq!(u32_at(speaker, 8), tick, "speaker sequence of tick {tick}");
+			let haptics = &packets[0][4..];
+			assert_eq!(u32_at(haptics, 4), tick, "haptics sequence of tick {tick}");
+			assert_eq!(
+				u16::from_le_bytes([speaker[22], speaker[23]]),
+				0,
+				"later packets are continuous"
+			);
+		}
+	}
+
+	#[test]
+	fn silent_1khz_ticks_send_nothing_but_keep_the_position() {
+		let mut forwarder = Forwarder::default();
+		let now = Instant::now();
+		forwarder.packets(&chunk(48, 0, 0, true), now, BOTH, Some(7));
+		for _ in 0..5 {
+			assert!(
+				forwarder
+					.packets(&chunk(48, 0, 0, false), now, BOTH, Some(7))
+					.is_empty()
+			);
+		}
+		let packets = forwarder.packets(&chunk(48, 100, 0, false), now, BOTH, Some(7));
+		assert_eq!(packets.len(), 1, "only the speaker is not silent");
+		assert_eq!(u64_at(&packets[0][4..], 12), 48 * 6, "six silent ticks came before");
+	}
+
+	#[test]
+	fn a_1khz_chunk_comes_from_a_48_frame_tap() {
+		let tap = vec![0.25f32; 48 * 6];
+		let chunk = DualSenseAudioChunk::from_surround51(&tap, false);
+		assert_eq!(chunk.frames, 48);
+		assert_eq!(chunk.speaker.len(), 96);
+		assert_eq!(chunk.haptics.len(), 96);
 	}
 
 	#[test]

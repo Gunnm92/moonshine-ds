@@ -21,6 +21,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const LISTENER: mio::Token = mio::Token(0);
 const CLOCK: mio::Token = mio::Token(1);
+const DUALSENSE_CLOCK: mio::Token = mio::Token(2);
 
 /// Cap on per-client pending outgoing data. A buffer exceeding this means the
 /// client has stopped reading; the stuck client is dropped rather than letting
@@ -31,11 +32,16 @@ const MAX_OUTGOING_BUFFER: usize = 64 * 1024 * 1024;
 /// For 5ms frames: 200 Hz; for 10ms frames: 100 Hz.
 pub(crate) const DEFAULT_CLOCK_RATE_HZ: u32 = 200;
 
+/// Clock rate of the DualSense streams: 1 kHz, so 48 frames (1 ms of haptics) per tick at 48 kHz.
+/// The main clock stays at [`DEFAULT_CLOCK_RATE_HZ`] and does not serve these streams.
+pub(crate) const DUALSENSE_CLOCK_RATE_HZ: u32 = 1000;
+
 const SINK_NAME: &str = "moonshine";
 
-/// moonshine-ds, phase 0.4 (essai) : sortie « DualSense » annoncée aux jeux quand
-/// `MOONSHINE_DS_SINK` est défini. Ses flux vont à la manette (haptique et haut-parleur),
-/// pas à la sortie principale.
+/// moonshine-ds: sortie « DualSense » annoncée aux jeux quand le contrôleur est en `usbip`
+/// (`gamepad.dualsense`) ou quand `MOONSHINE_DS_SINK` est défini. Ses flux vont à la manette
+/// (haptique et haut-parleur), pas à la sortie principale.
+// TODO: one DualSense sink per controller. For now a single sink, bound to controller 0.
 const DS_SINK_NAME: &str =
 	"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
 const DS_SINK_INDEX: u32 = 2;
@@ -161,7 +167,8 @@ struct PlaybackStream {
 	buffer: PlaybackBuffer,
 	volume: Vec<f32>,
 	muted: bool,
-	/// A stream to the DualSense sink: it goes to the controller tap, not the main sink.
+	/// A stream to the DualSense sink: it is served by the 1 kHz DualSense clock, into the
+	/// controller tap, not the main sink.
 	dualsense: bool,
 	/// Bytes consumed by the audio clock since the last REQUEST was sent.
 	/// Grows on every successful drain. Zeroed atomically when a REQUEST is issued.
@@ -297,6 +304,8 @@ struct ServerState {
 	source_muted: bool,
 	/// Frames per clock tick, at the sink's and the microphone's rate.
 	tick_frames: usize,
+	/// Frames per DualSense tick (1 kHz), at the sink's rate.
+	dualsense_tick_frames: usize,
 	/// A DualSense stream was opened since the last chunk went to the controller.
 	dualsense_restart: bool,
 }
@@ -352,6 +361,8 @@ pub(crate) struct PulseServer {
 	listener: UnixListener,
 	poll: mio::Poll,
 	clock: mio_timerfd::TimerFd,
+	/// The 1 kHz clock of the DualSense streams; absent when the DualSense sink is off.
+	dualsense_clock: Option<mio_timerfd::TimerFd>,
 
 	frame_tx: crossbeam_channel::Sender<AudioFrame>,
 	frame_recycle_rx: crossbeam_channel::Receiver<AudioFrame>,
@@ -363,7 +374,7 @@ pub(crate) struct PulseServer {
 	microphone: Option<Microphone>,
 	/// One clock tick of microphone samples.
 	microphone_samples: Vec<f32>,
-	/// One clock tick of the DualSense streams, 6 channels (FL FR FC LFE RL RR), summed.
+	/// One DualSense tick (1 kHz), 6 channels (FL FR FC LFE RL RR), summed.
 	dualsense_tap: Vec<f32>,
 
 	epoch: time::Instant,
@@ -399,9 +410,11 @@ impl PulseServer {
 		frame_tx: crossbeam_channel::Sender<AudioFrame>,
 		frame_recycle_rx: crossbeam_channel::Receiver<AudioFrame>,
 		microphone: Option<Microphone>,
+		dualsense: bool,
 		stop: ShutdownManager<SessionShutdownReason>,
 	) -> Result<(), Error> {
 		listener.set_nonblocking(true)?;
+		let dualsense = dualsense_audio::enabled(dualsense);
 		let listener = UnixListener::from_std(listener);
 		let poll = mio::Poll::new()?;
 
@@ -421,6 +434,15 @@ impl PulseServer {
 
 		let mut clock = mio_timerfd::TimerFd::new(mio_timerfd::ClockId::Monotonic)?;
 		clock.set_timeout_interval(&time::Duration::from_nanos(1_000_000_000 / clock_rate_hz as u64))?;
+		let dualsense_clock = if dualsense {
+			let mut timer = mio_timerfd::TimerFd::new(mio_timerfd::ClockId::Monotonic)?;
+			timer.set_timeout_interval(&time::Duration::from_nanos(
+				1_000_000_000 / DUALSENSE_CLOCK_RATE_HZ as u64,
+			))?;
+			Some(timer)
+		} else {
+			None
+		};
 
 		let sink_name = std::ffi::CString::new(SINK_NAME).unwrap();
 
@@ -471,6 +493,7 @@ impl PulseServer {
 			listener,
 			poll,
 			clock,
+			dualsense_clock,
 			frame_tx,
 			frame_recycle_rx,
 			spare_frame: None,
@@ -478,8 +501,8 @@ impl PulseServer {
 			server_state: ServerState {
 				server_info,
 				clock_rate_hz,
-				sinks: if std::env::var_os("MOONSHINE_DS_SINK").is_some() {
-					tracing::info!("moonshine-ds: test DualSense sink announced ({DS_SINK_NAME}).");
+				sinks: if dualsense {
+					tracing::info!("moonshine-ds: DualSense sink announced ({DS_SINK_NAME}).");
 					vec![dummy_sink, dualsense_sink(&default_format_info)]
 				} else {
 					vec![dummy_sink]
@@ -495,6 +518,7 @@ impl PulseServer {
 				source_volume: 1.0,
 				source_muted: false,
 				tick_frames: (sink_spec.sample_rate / clock_rate_hz) as usize,
+				dualsense_tick_frames: (sink_spec.sample_rate / DUALSENSE_CLOCK_RATE_HZ) as usize,
 				dualsense_restart: false,
 			},
 			microphone_samples: vec![0.0; (MICROPHONE_RATE / clock_rate_hz) as usize],
@@ -524,6 +548,13 @@ impl PulseServer {
 			CLOCK,
 			mio::Interest::READABLE,
 		)?;
+		if let Some(dualsense_clock) = &self.dualsense_clock {
+			self.poll.registry().register(
+				&mut mio::unix::SourceFd(&dualsense_clock.as_raw_fd()),
+				DUALSENSE_CLOCK,
+				mio::Interest::READABLE,
+			)?;
+		}
 		self.poll
 			.registry()
 			.register(&mut self.listener, LISTENER, mio::Interest::READABLE)?;
@@ -550,6 +581,15 @@ impl PulseServer {
 							Ok(_) => self.clock_tick()?,
 							Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
 							Err(e) => return Err(e.into()),
+						}
+					},
+					DUALSENSE_CLOCK => {
+						let read = self.dualsense_clock.as_mut().map(|clock| clock.read());
+						match read {
+							Some(Ok(_)) => self.dualsense_tick()?,
+							Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+							Some(Err(e)) => return Err(e.into()),
+							None => (),
 						}
 					},
 					LISTENER => loop {
@@ -763,16 +803,9 @@ impl PulseServer {
 	}
 
 	fn clock_tick(&mut self) -> Result<(), Error> {
-		let mut done_draining = Vec::new();
-
 		let capture_ts = self.epoch.elapsed().as_millis() as u64;
 		let num_frames = self.server_state.sink_spec.sample_rate / self.server_state.clock_rate_hz;
 		let encode_len = num_frames * self.server_state.sink_spec.channels as u32;
-
-		// The DualSense streams add up here, apart from the main frame.
-		self.dualsense_tap.clear();
-		self.dualsense_tap.resize(num_frames as usize * 6, 0.0);
-		let mut dualsense_drained = false;
 
 		let mut frame = match self.frame_recycle_rx.try_recv() {
 			Ok(mut frame) => {
@@ -797,105 +830,23 @@ impl PulseServer {
 			Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(()),
 		};
 
+		// The DualSense streams are served by `dualsense_tick`, at their own rate.
 		for client in self.clients.values_mut() {
-			done_draining.clear();
-			for (id, stream) in client.playback_streams.iter_mut() {
-				// ── Drain phase ─────────────────────────────────────────────────────
-				// Only Playing and Draining streams consume audio data each tick.
-				// Prebuffering and Corked streams do not drain.
-				if matches!(stream.state, StreamState::Playing | StreamState::Draining(_)) {
-					let buffer_len = stream.buffer.len_bytes();
-
-					let drained = if stream.dualsense {
-						stream
-							.buffer
-							.drain_and_mix(num_frames as usize, &mut self.dualsense_tap, &UNITY_VOL[..6])
-					} else if stream.muted {
-						stream.buffer.drain_and_mix(
-							num_frames as usize,
-							&mut frame.buf,
-							&ZERO_VOL[..stream.volume.len()],
-						)
-					} else {
-						stream
-							.buffer
-							.drain_and_mix(num_frames as usize, &mut frame.buf, &stream.volume)
-					};
-					dualsense_drained |= drained && stream.dualsense;
-
-					if !drained {
-						// Buffer underrun: notify client and (re-)enter prebuffering.
-						tracing::warn!("Buffer underrun for stream {}", id);
-						pulse::write_command_message(
-							&mut ClientWriter(&mut client.outgoing),
-							u32::MAX,
-							&pulse::Command::Underflow(pulse::Underflow {
-								channel: *id,
-								offset: 0,
-							}),
-							client.protocol_version,
-						)?;
-
-						if stream.buffer_attr.pre_buffering > 0 && matches!(stream.state, StreamState::Playing) {
-							stream.state = StreamState::Prebuffering(stream.buffer_attr.pre_buffering as u64);
-							// Seed missing = pre_buffering so pop_missing fires immediately
-							// in the REQUEST phase below (same tick, no one-tick delay).
-							// Reset requested — any stale in-flight credit is discarded.
-							stream.missing = stream.buffer_attr.pre_buffering as i64;
-							stream.requested = 0;
-						}
-						// Fall through to REQUEST phase — do NOT continue.
-					} else {
-						// Successful drain: accumulate demand.
-						// Mirrors pa_memblockq::read_index_changed → missing += delta.
-						let read_len = buffer_len - stream.buffer.len_bytes();
-						stream.read_offset += read_len as u64;
-						stream.played_bytes += read_len as u64;
-						stream.missing += read_len as i64;
-
-						if matches!(stream.state, StreamState::Draining(_)) && stream.buffer.is_empty() {
-							done_draining.push(*id);
-						}
-					}
-				}
-
-				// ── Request phase ────────────────────────────────────────────────────
-				// Issue a REQUEST if enough demand has accumulated.
-				// Draining streams are excluded — they are emptying, not refilling.
-				if matches!(
-					stream.state,
-					StreamState::Playing | StreamState::Corked | StreamState::Prebuffering(_)
-				) {
-					let min_req = stream.buffer_attr.minimum_request_length as usize;
-					let in_prebuf = matches!(stream.state, StreamState::Prebuffering(_));
-					let req = pop_missing(&mut stream.missing, &mut stream.requested, min_req, in_prebuf);
-					if req > 0 {
-						pulse::write_command_message(
-							&mut ClientWriter(&mut client.outgoing),
-							u32::MAX,
-							&pulse::Command::Request(pulse::Request {
-								channel: *id,
-								length: req as u32,
-							}),
-							client.protocol_version,
-						)?;
-					}
+			let mut finished = Vec::new();
+			for (id, stream) in client.playback_streams.iter_mut().filter(|(_, s)| !s.dualsense) {
+				let outcome = serve_playback_tick(
+					&mut client.outgoing,
+					client.protocol_version,
+					*id,
+					stream,
+					num_frames as usize,
+					&mut frame.buf,
+				)?;
+				if outcome.finished {
+					finished.push(*id);
 				}
 			}
-
-			for id in done_draining.iter() {
-				let stream = client.playback_streams.remove(id).unwrap();
-				client.log_stream_closed(*id, &stream, "drained");
-				if let StreamState::Draining(drain_seq) = stream.state {
-					pulse::write_ack_message(&mut ClientWriter(&mut client.outgoing), drain_seq)?;
-				}
-			}
-		}
-
-		// One chunk per tick for the control loop; dropped there if it falls behind.
-		if dualsense_drained {
-			let restart = std::mem::take(&mut self.server_state.dualsense_restart);
-			dualsense_audio::try_send(DualSenseAudioChunk::from_surround51(&self.dualsense_tap, restart));
+			finish_streams(client, &finished)?;
 		}
 
 		self.record_tick()?;
@@ -903,10 +854,7 @@ impl PulseServer {
 		// Flush pending output for all clients. WouldBlock is handled gracefully
 		// (buffered + WRITABLE interest); a stuck client is dropped, never the
 		// whole server.
-		let tokens: Vec<mio::Token> = self.clients.keys().copied().collect();
-		for token in tokens {
-			self.flush_client(token);
-		}
+		self.flush_all_clients();
 
 		// Apply sink-level volume.
 		if self.server_state.sink_muted {
@@ -929,6 +877,51 @@ impl PulseServer {
 		}
 
 		Ok(())
+	}
+
+	/// One tick of the DualSense clock (1 kHz): the DualSense streams drain one tick each into the
+	/// 6-channel tap, which goes to the control loop as one chunk when a stream played.
+	fn dualsense_tick(&mut self) -> Result<(), Error> {
+		let frames = self.server_state.dualsense_tick_frames;
+		self.dualsense_tap.clear();
+		self.dualsense_tap.resize(frames * 6, 0.0);
+		let mut drained = false;
+
+		for client in self.clients.values_mut() {
+			let mut finished = Vec::new();
+			for (id, stream) in client.playback_streams.iter_mut().filter(|(_, s)| s.dualsense) {
+				let outcome = serve_playback_tick(
+					&mut client.outgoing,
+					client.protocol_version,
+					*id,
+					stream,
+					frames,
+					&mut self.dualsense_tap,
+				)?;
+				drained |= outcome.drained;
+				if outcome.finished {
+					finished.push(*id);
+				}
+			}
+			finish_streams(client, &finished)?;
+		}
+
+		// One chunk per tick for the control loop; dropped there if it falls behind.
+		if drained {
+			let restart = std::mem::take(&mut self.server_state.dualsense_restart);
+			dualsense_audio::try_send(DualSenseAudioChunk::from_surround51(&self.dualsense_tap, restart));
+		}
+
+		self.flush_all_clients();
+		Ok(())
+	}
+
+	/// Flush every client's pending output. A stuck client is dropped, never the whole server.
+	fn flush_all_clients(&mut self) {
+		let tokens: Vec<mio::Token> = self.clients.keys().copied().collect();
+		for token in tokens {
+			self.flush_client(token);
+		}
 	}
 
 	/// Give one clock tick of the microphone to the record streams, in fragments of the size that
@@ -963,6 +956,119 @@ impl PulseServer {
 	}
 }
 
+/// What one clock tick did to a playback stream.
+struct TickOutcome {
+	/// The stream's buffer held a tick and it went to the output.
+	drained: bool,
+	/// A draining stream emptied: it is closed and acknowledged.
+	finished: bool,
+}
+
+/// Serves one clock tick of a playback stream: drains `frames` frames into `out` (the sink's mix,
+/// or the DualSense tap for a DualSense stream), reports an underrun to the client, and sends a
+/// REQUEST for the demand that has accumulated. The same flow control runs at both clock rates.
+fn serve_playback_tick(
+	outgoing: &mut BytesMut,
+	protocol_version: u16,
+	id: u32,
+	stream: &mut PlaybackStream,
+	frames: usize,
+	out: &mut [f32],
+) -> Result<TickOutcome, Error> {
+	let mut outcome = TickOutcome {
+		drained: false,
+		finished: false,
+	};
+
+	// ── Drain phase ─────────────────────────────────────────────────────
+	// Only Playing and Draining streams consume audio data each tick.
+	// Prebuffering and Corked streams do not drain.
+	if matches!(stream.state, StreamState::Playing | StreamState::Draining(_)) {
+		let buffer_len = stream.buffer.len_bytes();
+
+		let vol: &[f32] = if stream.dualsense {
+			&UNITY_VOL[..6]
+		} else if stream.muted {
+			&ZERO_VOL[..stream.volume.len()]
+		} else {
+			&stream.volume
+		};
+		let drained = stream.buffer.drain_and_mix(frames, out, vol);
+		outcome.drained = drained;
+
+		if !drained {
+			// Buffer underrun: notify client and (re-)enter prebuffering.
+			tracing::warn!("Buffer underrun for stream {}", id);
+			pulse::write_command_message(
+				&mut ClientWriter(&mut *outgoing),
+				u32::MAX,
+				&pulse::Command::Underflow(pulse::Underflow { channel: id, offset: 0 }),
+				protocol_version,
+			)?;
+
+			if stream.buffer_attr.pre_buffering > 0 && matches!(stream.state, StreamState::Playing) {
+				stream.state = StreamState::Prebuffering(stream.buffer_attr.pre_buffering as u64);
+				// Seed missing = pre_buffering so pop_missing fires immediately
+				// in the REQUEST phase below (same tick, no one-tick delay).
+				// Reset requested — any stale in-flight credit is discarded.
+				stream.missing = stream.buffer_attr.pre_buffering as i64;
+				stream.requested = 0;
+			}
+			// Fall through to REQUEST phase — do NOT continue.
+		} else {
+			// Successful drain: accumulate demand.
+			// Mirrors pa_memblockq::read_index_changed → missing += delta.
+			let read_len = buffer_len - stream.buffer.len_bytes();
+			stream.read_offset += read_len as u64;
+			stream.played_bytes += read_len as u64;
+			stream.missing += read_len as i64;
+
+			if matches!(stream.state, StreamState::Draining(_)) && stream.buffer.is_empty() {
+				outcome.finished = true;
+			}
+		}
+	}
+
+	// ── Request phase ────────────────────────────────────────────────────
+	// Issue a REQUEST if enough demand has accumulated.
+	// Draining streams are excluded — they are emptying, not refilling.
+	if matches!(
+		stream.state,
+		StreamState::Playing | StreamState::Corked | StreamState::Prebuffering(_)
+	) {
+		let min_req = stream.buffer_attr.minimum_request_length as usize;
+		let in_prebuf = matches!(stream.state, StreamState::Prebuffering(_));
+		let req = pop_missing(&mut stream.missing, &mut stream.requested, min_req, in_prebuf);
+		if req > 0 {
+			pulse::write_command_message(
+				&mut ClientWriter(&mut *outgoing),
+				u32::MAX,
+				&pulse::Command::Request(pulse::Request {
+					channel: id,
+					length: req as u32,
+				}),
+				protocol_version,
+			)?;
+		}
+	}
+
+	Ok(outcome)
+}
+
+/// Closes the streams that finished draining, and acknowledges the drains the client asked for.
+fn finish_streams(client: &mut Client, finished: &[u32]) -> Result<(), Error> {
+	for id in finished {
+		let Some(stream) = client.playback_streams.remove(id) else {
+			continue;
+		};
+		client.log_stream_closed(*id, &stream, "drained");
+		if let StreamState::Draining(drain_seq) = stream.state {
+			pulse::write_ack_message(&mut ClientWriter(&mut client.outgoing), drain_seq)?;
+		}
+	}
+	Ok(())
+}
+
 /// The name that a client gave itself.
 fn client_application(client: &Client) -> Option<String> {
 	log::prop_string(client.props.as_ref()?, pulse::Prop::ApplicationName)
@@ -975,6 +1081,85 @@ mod tests {
 
 	use super::*;
 	use crate::session::stream::audio::microphone::MicrophonePacket;
+
+	/// A DualSense stream on the 1 kHz clock: each tick drains 48 frames into the tap, the REQUESTs
+	/// follow the minimum request length rather than the tick, and an empty buffer is an underrun.
+	#[test]
+	fn dualsense_stream_drains_48_frames_per_tick_and_requests_by_minimum_length() {
+		let spec = pulse::SampleSpec {
+			format: pulse::SampleFormat::Float32Le,
+			channels: 2,
+			sample_rate: SINK_SAMPLE_RATE,
+		};
+		let map = pulse::ChannelMap::new([pulse::ChannelPosition::FrontLeft, pulse::ChannelPosition::FrontRight]);
+		let buffer = PlaybackBuffer::new_positional(
+			spec,
+			map,
+			SinkSpec::new(AudioChannels::Surround51),
+			DUALSENSE_CLOCK_RATE_HZ,
+		)
+		.unwrap();
+		// 10 ticks of 48 frames (8 bytes each) per request.
+		let minimum_request_length = 10 * 48 * 8;
+		let mut stream = PlaybackStream {
+			stream_index: 0,
+			state: StreamState::Playing,
+			buffer_attr: pulse::stream::BufferAttr {
+				minimum_request_length,
+				pre_buffering: 0,
+				..Default::default()
+			},
+			buffer,
+			volume: vec![1.0; 2],
+			muted: false,
+			dualsense: true,
+			missing: 0,
+			requested: 0,
+			played_bytes: 0,
+			write_offset: 0,
+			read_offset: 0,
+			opened_at: time::Instant::now(),
+		};
+		// One second of a 440 Hz tone, stereo.
+		let payload: Vec<u8> = (0..SINK_SAMPLE_RATE as usize)
+			.flat_map(|n| {
+				let v = 0.5 * (2.0 * std::f32::consts::PI * 440.0 * n as f32 / SINK_SAMPLE_RATE as f32).sin();
+				[v.to_le_bytes(), v.to_le_bytes()].concat()
+			})
+			.collect();
+		stream.buffer.write(&payload);
+
+		let mut outgoing = BytesMut::new();
+		let mut tap = vec![0.0f32; 48 * 6];
+		let mut request_len = 0;
+		for tick in 1..=1000 {
+			tap.fill(0.0);
+			let outcome = serve_playback_tick(&mut outgoing, pulse::MAX_VERSION, 1, &mut stream, 48, &mut tap).unwrap();
+			assert!(outcome.drained, "tick {tick} underran");
+			assert!(!outcome.finished);
+			assert!(tap.iter().any(|s| *s != 0.0), "tick {tick} mixed nothing");
+			if tick % 10 == 0 {
+				// The demand of ten ticks is requested at once.
+				if request_len == 0 {
+					request_len = outgoing.len();
+				}
+				assert_eq!(outgoing.len(), request_len * (tick / 10), "one REQUEST per ten ticks");
+			} else if tick % 10 == 9 {
+				assert_eq!(outgoing.len(), request_len * ((tick - 1) / 10));
+			}
+		}
+		assert!(request_len > 0, "no REQUEST was sent");
+		assert_eq!(stream.played_bytes, 1000 * 48 * 8);
+		assert!(stream.buffer.is_empty());
+
+		// The next tick finds no data: an underrun, reported to the client, and the stream keeps going.
+		tap.fill(0.0);
+		let before = outgoing.len();
+		let outcome = serve_playback_tick(&mut outgoing, pulse::MAX_VERSION, 1, &mut stream, 48, &mut tap).unwrap();
+		assert!(!outcome.drained);
+		assert!(outgoing.len() > before, "the underrun was not reported");
+		assert_eq!(stream.state, StreamState::Playing);
+	}
 
 	/// A real PulseAudio client records the microphone: `parecord` (skipped when it is not
 	/// installed) records a tone that arrives as Opus packets, and the client learns that an
@@ -1001,6 +1186,7 @@ mod tests {
 			frame_tx,
 			frame_recycle_rx,
 			Some(microphone),
+			false,
 			stop.clone(),
 		)
 		.unwrap();

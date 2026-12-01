@@ -16,6 +16,7 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::session::manager::SessionShutdownReason;
 use crate::session::stream::audio::{AudioSink, MicrophonePacket, OpusStreamConfig};
+use crate::session::stream::control::feedback::FeedbackDedupe;
 use crate::session::stream::video::{EncodedFrame, VideoFormat, VideoSink};
 use crate::session::{ActiveSession, SessionControls};
 
@@ -201,8 +202,11 @@ async fn run_browser_client(
 	generation: u64,
 	stop: ShutdownManager<SessionShutdownReason>,
 ) {
-	let (feedback_tx, mut feedback_rx) = mpsc::channel(16);
 	let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
+	// The gamepads' feedback is taken from the input handler a few times a second, and sent once
+	// per change.
+	let mut feedback_poll = tokio::time::interval(Duration::from_millis(2));
+	let mut feedback_dedupe = FeedbackDedupe::default();
 	let microphone = controls.audio.microphone().cloned();
 	let mut microphone_wanted = microphone.as_ref().map(|microphone| {
 		// The browser learns the current state at once: an application can record already.
@@ -222,13 +226,20 @@ async fn run_browser_client(
 				return;
 			},
 			_ = keepalive.tick() => controls.keepalive.touch(),
+			_ = feedback_poll.tick() => {
+				for pending in controls.input.feedback.take() {
+					pending.send(&mut feedback_dedupe, |packet| {
+						let _ = events.try_send(BrowserEvent::Feedback(packet.to_vec()));
+					});
+				}
+			},
 			command = commands.recv() => match command {
 				Some(BrowserCommand::Start) => {
 					controls.video.trigger();
 					controls.audio_start.trigger();
 				},
 				Some(BrowserCommand::Input(event)) => {
-					let _ = controls.input.handle_raw_input(&event, feedback_tx.clone()).await;
+					let _ = controls.input.handle_raw_input(&event).await;
 				},
 				Some(BrowserCommand::RequestKeyFrame) => controls.video.request_idr_frame(),
 				Some(BrowserCommand::InvalidateReferenceFrames { first, last }) => {
@@ -245,9 +256,6 @@ async fn run_browser_client(
 					return;
 				},
 				None => break,
-			},
-			Some(feedback) = feedback_rx.recv() => {
-				let _ = events.try_send(BrowserEvent::Feedback(feedback.as_packet()));
 			},
 			Some(wanted) = microphone_changed(&mut microphone_wanted) => {
 				// A state, not a notice: wait for room rather than lose it.

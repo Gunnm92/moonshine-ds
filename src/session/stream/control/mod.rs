@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use async_shutdown::ShutdownManager;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio_enet::{Event, Host, HostConfig, Packet, PacketMode, PeerState};
 
+use self::feedback::FeedbackDedupe;
+pub(crate) use self::input::InputHandler;
 use self::input::gamepad::GamepadConfig;
-pub(crate) use self::{feedback::FeedbackCommand, input::InputHandler};
 use crate::crypto::{decrypt, encrypt};
 use crate::session::SessionContext;
 use crate::session::SessionKeysReceiver;
@@ -23,7 +23,7 @@ use crate::session::stream::StartSignal;
 use crate::session::stream::dualsense_audio::{self, Forwarder};
 use crate::session::stream::video::VideoStreamHandle;
 
-mod feedback;
+pub(crate) mod feedback;
 pub(crate) mod input;
 
 /// When a client was last heard from. The session stops after `stream_timeout` without a client:
@@ -309,6 +309,8 @@ pub(crate) struct ControlStream {
 	stop: ShutdownManager<SessionShutdownReason>,
 	input_handler: Arc<InputHandler>,
 	host: Host,
+	/// The DualSense audio is forwarded to the client.
+	dualsense: bool,
 }
 
 impl ControlStream {
@@ -317,6 +319,7 @@ impl ControlStream {
 		address: String,
 		compositor_input: CompositorInput,
 		device_tag: String,
+		dualsense: bool,
 		stop_session_manager: ShutdownManager<SessionShutdownReason>,
 	) -> Result<Self, ()> {
 		let input_handler = Arc::new(InputHandler::new(
@@ -348,6 +351,7 @@ impl ControlStream {
 			stop: stop_session_manager,
 			input_handler,
 			host,
+			dualsense,
 		})
 	}
 
@@ -372,6 +376,7 @@ impl ControlStream {
 			stop: stop_session_manager,
 			input_handler,
 			host,
+			dualsense,
 		} = self;
 
 		tokio::spawn(async move {
@@ -386,6 +391,7 @@ impl ControlStream {
 				hdr_metadata_rx,
 				keepalive,
 				kick,
+				dualsense,
 			)
 			.await;
 		});
@@ -553,6 +559,7 @@ async fn run_control_loop(
 	mut hdr_metadata_rx: watch::Receiver<HdrModeState>,
 	keepalive: KeepAlive,
 	kick: Arc<AtomicBool>,
+	dualsense: bool,
 ) {
 	// Trigger session shutdown when the control stream stops.
 	let _session_stop_token = stop_session_manager.trigger_shutdown_token(SessionShutdownReason::ControlStreamStopped);
@@ -561,17 +568,16 @@ async fn run_control_loop(
 	keepalive.touch();
 	let timeout = Duration::from_secs(stream_timeout);
 
-	// Create a channel over which we can receive feedback messages to send to the connected client.
-	let (feedback_tx, mut feedback_rx) = mpsc::channel::<FeedbackCommand>(10);
-
-	// DualSense audio, behind the MOONSHINE_DS_SINK test gate: chunks from the Pulse server.
-	let audio_rx = dualsense_audio::enabled().then(dualsense_audio::register);
+	// DualSense audio: chunks from the Pulse server, when the DualSense sink is enabled.
+	let audio_rx = dualsense.then(dualsense_audio::register);
 	let mut forwarder = Forwarder::default();
 	let mut audio_stats = AudioStats::default();
 	let mut probe = dualsense_audio::BurstProbe::enabled().then(dualsense_audio::BurstProbe::default);
 
 	// Sequence number of feedback messages.
 	let mut sequence_number = 0u32;
+	// The feedback last sent to the client, per controller: repeats are not sent again.
+	let mut feedback_dedupe = FeedbackDedupe::default();
 	let mut send_hdr_mode = false;
 	let mut audio_triggered = false;
 	// Track which peer slot the client is connected to.
@@ -601,15 +607,20 @@ async fn run_control_loop(
 			sequence_number += 1;
 		}
 
-		// Check for feedback messages.
-		if let Ok(command) = feedback_rx.try_recv()
-			&& let Some(peer_id) = connected_peer
-		{
-			tracing::debug!("Sending control feedback command: {command:?}");
-			let payload = command.as_packet();
-			let key = context.keys_rx.borrow().remote_input_key.clone();
-			send_to_peer(&mut host, peer_id, &key, sequence_number, &payload, "feedback");
-			sequence_number += 1;
+		// Feedback from the gamepads, all of it written since the last pass. It is only taken while a
+		// client is connected to receive it.
+		if let Some(peer_id) = connected_peer {
+			let feedback = input_handler.feedback.take();
+			if !feedback.is_empty() {
+				let key = context.keys_rx.borrow().remote_input_key.clone();
+				for pending in feedback {
+					tracing::debug!("Sending gamepad feedback: {pending:?}");
+					pending.send(&mut feedback_dedupe, |payload| {
+						send_to_peer(&mut host, peer_id, &key, sequence_number, payload, "feedback");
+						sequence_number += 1;
+					});
+				}
+			}
 		}
 
 		// Forward every DualSense chunk the Pulse server made since the last pass.
@@ -648,7 +659,7 @@ async fn run_control_loop(
 			}
 			if audio_stats.since.elapsed() >= Duration::from_secs(5) {
 				if audio_stats.chunks > 0 {
-					tracing::info!(
+					tracing::debug!(
 						chunks = audio_stats.chunks,
 						haptics_packets = audio_stats.haptics_packets,
 						speaker_packets = audio_stats.speaker_packets,
@@ -744,7 +755,7 @@ async fn run_control_loop(
 						keepalive.touch();
 					},
 					ControlMessage::InputData(event) => {
-						let _ = input_handler.handle_raw_input(event, feedback_tx.clone()).await;
+						let _ = input_handler.handle_raw_input(event).await;
 					},
 					ControlMessage::HdrMode => {
 						tracing::info!("Received HdrMode toggle from client");

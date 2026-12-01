@@ -16,7 +16,9 @@ use crate::session::stream::audio::AudioStream;
 use crate::session::stream::audio::AudioStreamContext;
 use crate::session::stream::control::ControlStream;
 use crate::session::stream::control::ControlStreamContext;
+use crate::session::stream::control::input::gamepad::DualSenseBackend;
 use crate::session::stream::control::{InputHandler, KeepAlive};
+use crate::session::stream::dualsense_audio;
 use crate::session::stream::video::StatsSender;
 use crate::session::stream::video::VideoFormat;
 use crate::session::stream::video::VideoStream;
@@ -177,7 +179,9 @@ impl InitializedSession {
 			..compositor_config
 		};
 		let (compositor, handles) = Compositor::new(compositor_config, (&context).into(), gpu.clone(), stop.clone());
-		let audio = AudioStream::new(audio_config, address.clone(), &session_name, stop.clone()).await?;
+		// The DualSense sink and its forwarding: gamepad.dualsense = "usbip", or the test override.
+		let dualsense = dualsense_audio::enabled(control_config.gamepad.dualsense == DualSenseBackend::Usbip);
+		let audio = AudioStream::new(audio_config, address.clone(), &session_name, dualsense, stop.clone()).await?;
 		let video_stream = VideoStream::new(
 			video_config.clone(),
 			address.clone(),
@@ -191,7 +195,14 @@ impl InitializedSession {
 		// The pads carry the session's tag, so the udev rule and the sandbox's device task can find
 		// them.
 		let device_tag = crate::sandbox::device_tag(&session_name);
-		let control_stream = ControlStream::new(control_config, address, handles.input, device_tag, stop.clone())?;
+		let control_stream = ControlStream::new(
+			control_config,
+			address,
+			handles.input,
+			device_tag,
+			dualsense,
+			stop.clone(),
+		)?;
 
 		Ok(Self {
 			context,

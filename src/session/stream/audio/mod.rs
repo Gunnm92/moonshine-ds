@@ -341,6 +341,8 @@ pub(crate) struct AudioStream {
 	pub pulse_socket_path: PathBuf,
 	udp_socket: tokio::net::UdpSocket,
 	microphone: bool,
+	/// The DualSense sink is announced and its streams are served (`gamepad.dualsense = "usbip"`).
+	dualsense: bool,
 	stop: ShutdownManager<SessionShutdownReason>,
 }
 
@@ -352,6 +354,7 @@ impl AudioStream {
 		config: AudioStreamConfig,
 		address: String,
 		session_name: &str,
+		dualsense: bool,
 		stop: ShutdownManager<SessionShutdownReason>,
 	) -> Result<Self, ()> {
 		tracing::debug!("Initializing audio stream.");
@@ -384,6 +387,7 @@ impl AudioStream {
 			pulse_socket_path,
 			udp_socket,
 			microphone: config.microphone,
+			dualsense,
 			stop,
 		})
 	}
@@ -431,6 +435,7 @@ impl AudioStream {
 			frame_tx,
 			frame_recycle_rx,
 			microphone,
+			self.dualsense,
 			self.stop.clone(),
 		)
 		.map_err(|e| tracing::error!("Failed to create PulseServer: {e}"))?;

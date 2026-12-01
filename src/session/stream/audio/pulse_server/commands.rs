@@ -6,8 +6,8 @@ use pulseaudio::protocol::{self as pulse, ClientInfoList};
 use crate::session::stream::audio::buffer::PlaybackBuffer;
 use crate::session::stream::audio::microphone::MICROPHONE_RATE;
 use crate::session::stream::audio::pulse_server::{
-	Client, ClientWriter, DS_SINK_INDEX, DS_SINK_NAME, Error, PlaybackStream, RecordStream, SINK_NAME, SOURCE_INDEX,
-	SOURCE_NAME, ServerState, StreamState, microphone_spec, pop_missing,
+	Client, ClientWriter, DS_SINK_INDEX, DS_SINK_NAME, DUALSENSE_CLOCK_RATE_HZ, Error, PlaybackStream, RecordStream,
+	SINK_NAME, SOURCE_INDEX, SOURCE_NAME, ServerState, StreamState, microphone_spec, pop_missing,
 };
 use crate::session::stream::audio::record::RecordBuffer;
 use crate::session::stream::audio::{AudioChannels, SinkSpec, log};
@@ -300,7 +300,7 @@ pub(super) fn handle_command(
 					stream_spec,
 					stream_channel_map.clone(),
 					SinkSpec::new(AudioChannels::Surround51),
-					server.clock_rate_hz,
+					DUALSENSE_CLOCK_RATE_HZ,
 				)
 			} else {
 				PlaybackBuffer::new(stream_spec, stream_channel_map, server.sink_spec, server.clock_rate_hz)

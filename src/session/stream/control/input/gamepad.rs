@@ -2,15 +2,14 @@ use inputtino::{
 	BatteryState as InputtinoBatterState, DeviceDefinition, Joypad, JoypadMotionType, JoypadStickPosition, PS5Joypad,
 	SwitchJoypad, XboxOneJoypad,
 };
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use strum_macros::FromRepr;
-use tokio::sync::mpsc;
 
-use crate::session::stream::control::{
-	FeedbackCommand,
-	feedback::{EnableMotionEventCommand, RumbleCommand, SetLedCommand, TriggerEffectCommand},
+use crate::session::stream::control::feedback::{
+	EnableMotionEventCommand, Feedback, RumbleCommand, SetLedCommand, TriggerEffectCommand,
 };
 
 /// Configuration for the hold-to-Home gamepad button remap.
@@ -380,12 +379,12 @@ impl Gamepad {
 	/// (Steam's saved settings, SDL's serial) stays the same.
 	pub async fn new(
 		info: &GamepadInfo,
-		feedback_tx: mpsc::Sender<FeedbackCommand>,
+		feedback: Arc<Feedback>,
 		device_tag: &str,
 		config: &GamepadConfig,
 	) -> Result<Self, ()> {
 		if matches!(info.kind, GamepadKind::PlayStation) && config.dualsense == DualSenseBackend::Usbip {
-			match Self::new_usbip(info, &feedback_tx, device_tag, config).await {
+			match Self::new_usbip(info, feedback.clone(), device_tag, config).await {
 				Ok(gamepad) => return Ok(gamepad),
 				Err(e) => tracing::warn!("USB/IP DualSense unavailable ({e}); using a uhid DualSense."),
 			}
@@ -422,18 +421,18 @@ impl Gamepad {
 					PS5Joypad::new(&definition).map_err(|e| tracing::warn!("Failed to create gamepad: {e}"))?;
 
 				gamepad.set_on_led({
-					let feedback_tx = feedback_tx.clone();
+					let feedback = feedback.clone();
 					let index = info.index;
 					move |r, g, b| {
-						let _ = feedback_tx.blocking_send(FeedbackCommand::SetLed(SetLedCommand {
+						feedback.led(SetLedCommand {
 							id: index as u16,
 							rgb: (r as u8, g as u8, b as u8),
-						}));
+						});
 					}
 				});
 
 				gamepad.set_on_trigger_effect({
-					let feedback_tx = feedback_tx.clone();
+					let feedback = feedback.clone();
 					let index = info.index;
 					move |trigger_event_flags, type_left, type_right, left, right| {
 						let left: &[u8; 10] = if let Ok(left) = left.try_into() {
@@ -452,32 +451,28 @@ impl Gamepad {
 
 						// tracing::info!("Trigger effect: {:?} {:?} {:?} {:?}", type_left, type_right, left, right);
 
-						let _ = feedback_tx.blocking_send(FeedbackCommand::TriggerEffect(TriggerEffectCommand {
+						feedback.trigger_effect(TriggerEffectCommand {
 							id: index as u16,
 							trigger_event_flags,
 							type_left,
 							type_right,
 							left: left.to_owned(),
 							right: right.to_owned(),
-						}));
+						});
 					}
 				});
 
 				// Enable gyro and accelerometer events.
-				let _ = feedback_tx
-					.send(FeedbackCommand::EnableMotionEvent(EnableMotionEventCommand {
-						id: info.index as u16,
-						report_rate: 100,
-						motion_type: JoypadMotionType::ACCELERATION as u8,
-					}))
-					.await;
-				let _ = feedback_tx
-					.send(FeedbackCommand::EnableMotionEvent(EnableMotionEventCommand {
-						id: info.index as u16,
-						report_rate: 100,
-						motion_type: JoypadMotionType::GYROSCOPE as u8,
-					}))
-					.await;
+				feedback.motion(EnableMotionEventCommand {
+					id: info.index as u16,
+					report_rate: 100,
+					motion_type: JoypadMotionType::ACCELERATION as u8,
+				});
+				feedback.motion(EnableMotionEventCommand {
+					id: info.index as u16,
+					report_rate: 100,
+					motion_type: JoypadMotionType::GYROSCOPE as u8,
+				});
 
 				Joypad::PS5(gamepad)
 			},
@@ -486,15 +481,15 @@ impl Gamepad {
 			),
 		};
 
-		let feedback_tx_for_rumble = feedback_tx.clone();
 		gamepad.set_on_rumble({
+			let feedback = feedback.clone();
 			let index = info.index;
 			move |low_frequency, high_frequency| {
-				let _ = feedback_tx_for_rumble.blocking_send(FeedbackCommand::Rumble(RumbleCommand {
+				feedback.rumble(RumbleCommand {
 					id: index as u16,
 					low_frequency: low_frequency as u16,
 					high_frequency: high_frequency as u16,
-				}));
+				});
 			}
 		});
 
@@ -518,39 +513,37 @@ impl Gamepad {
 	/// nodes are announced to the sandbox (they carry no `phys` tag).
 	async fn new_usbip(
 		info: &GamepadInfo,
-		feedback_tx: &mpsc::Sender<FeedbackCommand>,
+		feedback: Arc<Feedback>,
 		device_tag: &str,
 		config: &GamepadConfig,
 	) -> Result<Self, String> {
 		use ds5_usbip::pad::{OutputEvent, UsbipDualSense};
 
 		let id = info.index as u16;
-		let tx = feedback_tx.clone();
-		let on_output = Box::new(move |event: OutputEvent| {
-			let command = match event {
-				OutputEvent::Rumble { low, high } => FeedbackCommand::Rumble(RumbleCommand {
-					id,
-					low_frequency: low,
-					high_frequency: high,
-				}),
-				OutputEvent::Led { r, g, b } => FeedbackCommand::SetLed(SetLedCommand { id, rgb: (r, g, b) }),
-				OutputEvent::TriggerEffect {
-					flags,
-					type_left,
-					type_right,
-					left,
-					right,
-				} => FeedbackCommand::TriggerEffect(TriggerEffectCommand {
-					id,
-					trigger_event_flags: flags,
-					type_left,
-					type_right,
-					left,
-					right,
-				}),
-			};
-			// Called from the USB/IP session's thread, outside the runtime.
-			let _ = tx.blocking_send(command);
+		// Called from the USB/IP session's thread: the store is written without waiting for the
+		// control loop, so this never blocks that thread.
+		let writer = feedback.clone();
+		let on_output = Box::new(move |event: OutputEvent| match event {
+			OutputEvent::Rumble { low, high } => writer.rumble(RumbleCommand {
+				id,
+				low_frequency: low,
+				high_frequency: high,
+			}),
+			OutputEvent::Led { r, g, b } => writer.led(SetLedCommand { id, rgb: (r, g, b) }),
+			OutputEvent::TriggerEffect {
+				flags,
+				type_left,
+				type_right,
+				left,
+				right,
+			} => writer.trigger_effect(TriggerEffectCommand {
+				id,
+				trigger_event_flags: flags,
+				type_left,
+				type_right,
+				left,
+				right,
+			}),
 		});
 		let sysfs = config
 			.vhci_sysfs
@@ -582,13 +575,11 @@ impl Gamepad {
 		crate::sandbox::announce_nodes(device_tag, &nodes);
 
 		for motion_type in [JoypadMotionType::ACCELERATION, JoypadMotionType::GYROSCOPE] {
-			let _ = feedback_tx
-				.send(FeedbackCommand::EnableMotionEvent(EnableMotionEventCommand {
-					id,
-					report_rate: 100,
-					motion_type: motion_type as u8,
-				}))
-				.await;
+			feedback.motion(EnableMotionEventCommand {
+				id,
+				report_rate: 100,
+				motion_type: motion_type as u8,
+			});
 		}
 
 		Ok(Self {
