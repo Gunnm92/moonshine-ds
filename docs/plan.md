@@ -414,6 +414,17 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    relancer la session Moonlight. À corriger dans le fork moonlight-qt :
    rouvrir la carte après un échec au lieu d'abandonner. À vérifier : arrive-t-il
    aussi avec sunshine-ds ?
+   **Impulsions courtes perdues au redémarrage du flux (02/12, 0 h 40)** :
+   20 impulsions de 20 ms à 30000 → dongle 20/20 (usbmon, médiane 18,7 ms) mais
+   **3 senties** ; mêmes impulsions sur un fond continu (`--bed 300`, flux
+   jamais arrêté, 7261 URB) → **20/20 senties** (médiane 18,4 ms). Cause : le
+   client cesse d'écrire 60 ms après le dernier échantillon non nul, la carte
+   ALSA du dongle se vide et s'arrête ; chaque effet relance carte → USB →
+   dongle → Bluetooth et y perd son début. Touche aussi les vrais jeux (effets
+   courts isolés) et sunshine-ds (même client). **Correctif côté client** (fork
+   moonlight-qt `ds5-low-latency`) : continuer à écrire du silence quelques
+   secondes après le dernier son (dongle « éveillé » pendant le jeu), et rouvrir
+   la carte après un échec au lieu d'abandonner (blocage `XRUN` ci-dessus).
    Petits bips entendus en jeu (God of War) : à comparer avec sunshine-ds au
    déploiement sur SteamBox (phase 5).
    Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
