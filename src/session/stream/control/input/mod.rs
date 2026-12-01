@@ -156,7 +156,8 @@ impl InputHandler {
 		gamepad_config: GamepadConfig,
 		device_tag: String,
 	) -> Result<Self, ()> {
-		let (gamepad_tx, gamepad_rx) = mpsc::channel(10);
+		// The control loop awaits sends into this channel, so a full channel stalls all input and ENet servicing.
+		let (gamepad_tx, gamepad_rx) = mpsc::channel(64);
 		let feedback = Arc::new(Feedback::default());
 		let gamepad_feedback = feedback.clone();
 

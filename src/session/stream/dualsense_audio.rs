@@ -10,6 +10,7 @@
 //! - controller speaker, type 0x5602: version 2, format 1, controller, generation, sequence, sample
 //!   position, frames, flags, owner, then L/R speaker samples.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -21,14 +22,13 @@ pub(crate) const HAPTICS_PACKET_TYPE: u16 = 0x5601;
 pub(crate) const SPEAKER_PACKET_TYPE: u16 = 0x5602;
 /// ENet channel both packet types use.
 pub(crate) const CHANNEL: u8 = 8;
-/// Gamepad index in every packet. Constant 0 while only one DualSense is supported.
-pub(crate) const CONTROLLER: u16 = 0;
 /// Session flag (`x-ml-general.featureFlags`): the client takes haptics PCM.
 pub(crate) const FEATURE_HAPTICS_PCM: u32 = 0x04;
 /// Session flag (`x-ml-general.featureFlags`): the client takes controller speaker PCM.
 pub(crate) const FEATURE_SPEAKER_PCM: u32 = 0x08;
 
-const MAX_CONTROLLERS: usize = 16;
+/// Gamepad slots of the client: one DualSense sink and one forwarder per index.
+pub(crate) const MAX_CONTROLLERS: usize = 16;
 const MAX_PACKET_FRAMES: usize = 240;
 /// One haptics packet carries 1 ms of audio at 48 kHz.
 const HAPTICS_FRAMES_PER_PACKET: usize = 48;
@@ -43,9 +43,11 @@ const GENERATION_GAP: Duration = Duration::from_millis(500);
 /// Chunks queued between the audio clock and the control loop (256 ms at 1 kHz).
 const CHANNEL_CAPACITY: usize = 256;
 
-/// One clock tick of the DualSense sink, already converted to S16.
+/// One clock tick of a controller's DualSense sink, already converted to S16.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DualSenseAudioChunk {
+	/// The gamepad index whose DualSense sink the samples came from; the packets go to it.
+	pub controller: u16,
 	/// Interleaved left/right speaker samples (FL, FR), `frames` frames.
 	pub speaker: Vec<i16>,
 	/// Interleaved left/right actuator samples (RL, RR), `frames` frames.
@@ -58,8 +60,8 @@ pub(crate) struct DualSenseAudioChunk {
 }
 
 impl DualSenseAudioChunk {
-	/// Builds a chunk from one tick of the 5.1 tap (FL FR FC LFE RL RR, f32 samples).
-	pub fn from_surround51(tap: &[f32], restart: bool) -> Self {
+	/// Builds a chunk of `controller` from one tick of the 5.1 tap (FL FR FC LFE RL RR, f32 samples).
+	pub fn from_surround51(controller: u16, tap: &[f32], restart: bool) -> Self {
 		let frames = tap.len() / 6;
 		let mut speaker = Vec::with_capacity(frames * 2);
 		let mut haptics = Vec::with_capacity(frames * 2);
@@ -68,6 +70,7 @@ impl DualSenseAudioChunk {
 			haptics.extend_from_slice(&[to_s16(frame[4]), to_s16(frame[5])]);
 		}
 		Self {
+			controller,
 			speaker,
 			haptics,
 			frames,
@@ -82,7 +85,8 @@ impl DualSenseAudioChunk {
 /// probe of ds5-usbip's tests/latency (steambox_monitor.py).
 #[derive(Default)]
 pub(crate) struct BurstProbe {
-	quiet_frames: usize,
+	/// Frames since the last burst, per controller.
+	quiet_frames: [usize; MAX_CONTROLLERS],
 }
 
 impl BurstProbe {
@@ -91,19 +95,22 @@ impl BurstProbe {
 	}
 
 	pub fn feed(&mut self, chunk: &DualSenseAudioChunk) {
+		let Some(quiet_frames) = self.quiet_frames.get_mut(usize::from(chunk.controller)) else {
+			return;
+		};
 		for (i, frame) in chunk.haptics.chunks_exact(2).enumerate() {
 			if frame[0].unsigned_abs() > 500 || frame[1].unsigned_abs() > 500 {
-				if self.quiet_frames >= 4800 {
+				if *quiet_frames >= 4800 {
 					let at = chunk.at + std::time::Duration::from_secs_f64(i as f64 / 48000.0);
 					let t = at
 						.duration_since(std::time::UNIX_EPOCH)
 						.unwrap_or_default()
 						.as_secs_f64();
-					tracing::info!("moonshine-ds: probe burst t={t:.6}");
+					tracing::info!(controller = chunk.controller, "moonshine-ds: probe burst t={t:.6}");
 				}
-				self.quiet_frames = 0;
+				*quiet_frames = 0;
 			} else {
-				self.quiet_frames = self.quiet_frames.saturating_add(1);
+				*quiet_frames = quiet_frames.saturating_add(1);
 			}
 		}
 	}
@@ -116,6 +123,10 @@ fn to_s16(sample: f32) -> i16 {
 static SINK: Mutex<Option<crossbeam_channel::Sender<DualSenseAudioChunk>>> = Mutex::new(None);
 static OWNERS: Mutex<[u64; MAX_CONTROLLERS]> = Mutex::new([0; MAX_CONTROLLERS]);
 static CLIENT_FEATURES: Mutex<Option<u32>> = Mutex::new(None);
+/// The sound card of each USB/IP DualSense, by controller index: its sysfs path without `/sys`,
+/// with the token of the pad that registered it (see [`set_card`]).
+static CARDS: Mutex<[Option<(u64, String)>; MAX_CONTROLLERS]> = Mutex::new([const { None }; MAX_CONTROLLERS]);
+static NEXT_CARD_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 	mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -147,6 +158,36 @@ pub(crate) fn try_send(chunk: DualSenseAudioChunk) {
 			Ok(()) | Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {},
 		}
 	}
+}
+
+/// Registers the sound card (sysfs path without `/sys`) of the USB/IP DualSense of `controller`, which
+/// makes that controller's DualSense sink appear. Returns the token that [`remove_card`] needs.
+pub(crate) fn set_card(controller: u16, card: String) -> Option<u64> {
+	let token = NEXT_CARD_TOKEN.fetch_add(1, Ordering::Relaxed);
+	let mut cards = lock(&CARDS);
+	let slot = cards.get_mut(usize::from(controller))?;
+	*slot = Some((token, card));
+	Some(token)
+}
+
+/// Removes the card of `controller` if `token` still owns it: a pad that replaced another on the
+/// same index has already registered its own card, which stays.
+pub(crate) fn remove_card(controller: u16, token: u64) {
+	let mut cards = lock(&CARDS);
+	if let Some(slot) = cards.get_mut(usize::from(controller))
+		&& slot.as_ref().is_some_and(|(owner, _)| *owner == token)
+	{
+		*slot = None;
+	}
+}
+
+/// Every controller with a sound card, in index order, with the card.
+pub(crate) fn cards() -> Vec<(u16, String)> {
+	lock(&CARDS)
+		.iter()
+		.enumerate()
+		.filter_map(|(controller, slot)| Some((controller as u16, slot.as_ref()?.1.clone())))
+		.collect()
 }
 
 /// Records the owner that the client bound to a controller's speaker. Zero clears it.
@@ -269,8 +310,9 @@ fn is_silent(samples: &[i16]) -> bool {
 	samples.iter().all(|&sample| sample == 0)
 }
 
-/// Turns chunks into packets. It keeps the speaker generation, the sample position within it, and
-/// the packet sequences, and skips packets that are all silence.
+/// Turns one controller's chunks into packets. It keeps the speaker generation, the sample position
+/// within it, and the packet sequences, and skips packets that are all silence. One forwarder per
+/// controller: the streams of different controllers do not share these.
 #[derive(Debug, Default)]
 pub(crate) struct Forwarder {
 	generation: u32,
@@ -284,8 +326,9 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-	/// Packets (with their payload headers) for one chunk, given the client's session flags and the
-	/// owner bound to the controller's speaker. Silent packets are left out; the positions still advance.
+	/// Packets (with their payload headers) for one chunk, to the chunk's controller, given the client's
+	/// session flags and the owner bound to that controller's speaker. Silent packets are left out; the
+	/// positions still advance.
 	pub fn packets(
 		&mut self,
 		chunk: &DualSenseAudioChunk,
@@ -308,7 +351,8 @@ impl Forwarder {
 			self.position = 0;
 			self.speaker_started = false;
 			tracing::info!(
-				"DualSense audio forwarding: haptics={haptics_on} speaker={speaker_on} controller={CONTROLLER}"
+				"DualSense audio forwarding: haptics={haptics_on} speaker={speaker_on} controller={}",
+				chunk.controller
 			);
 		}
 
@@ -318,7 +362,7 @@ impl Forwarder {
 				if is_silent(block) {
 					continue;
 				}
-				if let Some(packet) = haptics_packet(CONTROLLER, self.haptics_sequence, block) {
+				if let Some(packet) = haptics_packet(chunk.controller, self.haptics_sequence, block) {
 					self.haptics_sequence = self.haptics_sequence.wrapping_add(1);
 					packets.push(packet);
 				}
@@ -332,7 +376,7 @@ impl Forwarder {
 				let position = self.position + (index * SPEAKER_MAX_FRAMES_PER_PACKET) as u64;
 				let discontinuity = !self.speaker_started;
 				if let Some(packet) = speaker_packet(
-					CONTROLLER,
+					chunk.controller,
 					self.generation,
 					self.speaker_sequence,
 					position,
@@ -360,6 +404,7 @@ mod tests {
 
 	fn chunk(frames: usize, speaker: i16, haptics: i16, restart: bool) -> DualSenseAudioChunk {
 		DualSenseAudioChunk {
+			controller: 0,
 			speaker: vec![speaker; frames * 2],
 			haptics: vec![haptics; frames * 2],
 			frames,
@@ -469,7 +514,8 @@ mod tests {
 		tap[2] = 0.9; // centre: not forwarded
 		tap[4] = 1.0;
 		tap[5] = -1.0;
-		let chunk = DualSenseAudioChunk::from_surround51(&tap, true);
+		let chunk = DualSenseAudioChunk::from_surround51(2, &tap, true);
+		assert_eq!(chunk.controller, 2);
 		assert_eq!(chunk.frames, 1);
 		assert!(chunk.restart);
 		assert_eq!(chunk.speaker, vec![8192, -32767]);
@@ -620,7 +666,7 @@ mod tests {
 	#[test]
 	fn a_1khz_chunk_comes_from_a_48_frame_tap() {
 		let tap = vec![0.25f32; 48 * 6];
-		let chunk = DualSenseAudioChunk::from_surround51(&tap, false);
+		let chunk = DualSenseAudioChunk::from_surround51(0, &tap, false);
 		assert_eq!(chunk.frames, 48);
 		assert_eq!(chunk.speaker.len(), 96);
 		assert_eq!(chunk.haptics.len(), 96);
@@ -639,5 +685,93 @@ mod tests {
 		let haptics_only = forwarder.packets(&chunk(240, 100, 100, false), now, FEATURE_HAPTICS_PCM, None);
 		assert_eq!(haptics_only.len(), 5);
 		assert!(haptics_only.iter().all(|p| packet_type(p) == 0x5601));
+	}
+
+	/// The controller index of a packet's body (after the 4-byte payload header), at byte 2 of the
+	/// haptics body and of the speaker body alike.
+	fn controller_of(packet: &[u8]) -> u16 {
+		u16::from_le_bytes([packet[6], packet[7]])
+	}
+
+	#[test]
+	fn chunks_are_tagged_with_their_controller_and_packets_follow_it() {
+		let tap = vec![0.5f32; 48 * 6];
+		let chunk = DualSenseAudioChunk::from_surround51(5, &tap, false);
+		assert_eq!(chunk.controller, 5);
+
+		let mut forwarder = Forwarder::default();
+		let packets = forwarder.packets(&chunk, Instant::now(), BOTH, Some(9));
+		assert!(!packets.is_empty());
+		assert!(packets.iter().all(|packet| controller_of(packet) == 5));
+	}
+
+	#[test]
+	fn each_controller_keeps_its_own_forwarder_state() {
+		let now = Instant::now();
+		let mut zero = Forwarder::default();
+		let mut one = Forwarder::default();
+		let mut speaker_packets = Vec::new();
+		for _ in 0..3 {
+			let from_zero = DualSenseAudioChunk {
+				controller: 0,
+				..chunk(48, 100, 0, false)
+			};
+			let from_one = DualSenseAudioChunk {
+				controller: 1,
+				..chunk(48, 100, 0, false)
+			};
+			speaker_packets.extend(zero.packets(&from_zero, now, FEATURE_SPEAKER_PCM, Some(7)));
+			speaker_packets.extend(one.packets(&from_one, now, FEATURE_SPEAKER_PCM, Some(8)));
+		}
+		let sequences: Vec<(u16, u32, u64)> = speaker_packets
+			.iter()
+			.map(|packet| (controller_of(packet), u32_at(&packet[4..], 8), u64_at(&packet[4..], 12)))
+			.collect();
+		// Each forwarder counts its own sequence and position: the two controllers do not share them.
+		assert_eq!(
+			sequences.iter().filter(|s| s.0 == 0).map(|s| s.1).collect::<Vec<_>>(),
+			[0, 1, 2]
+		);
+		assert_eq!(
+			sequences.iter().filter(|s| s.0 == 1).map(|s| s.1).collect::<Vec<_>>(),
+			[0, 1, 2]
+		);
+		assert_eq!(
+			sequences.iter().filter(|s| s.0 == 1).map(|s| s.2).collect::<Vec<_>>(),
+			[0, 48, 96]
+		);
+	}
+
+	#[test]
+	fn burst_probe_counts_quiet_frames_per_controller() {
+		let mut probe = BurstProbe::default();
+		let quiet = DualSenseAudioChunk {
+			controller: 1,
+			..chunk(48, 0, 0, false)
+		};
+		let loud = DualSenseAudioChunk {
+			controller: 0,
+			..chunk(48, 0, 1000, false)
+		};
+		probe.feed(&quiet);
+		probe.feed(&loud);
+		assert_eq!(probe.quiet_frames[1], 48);
+		assert_eq!(probe.quiet_frames[0], 0);
+	}
+
+	#[test]
+	fn card_registry_sets_lists_and_clears_per_controller() {
+		// Controller 13 is used by no other test.
+		let first = set_card(13, "/devices/vhci/usb1/1-2/1-2:1.2/sound/card4".into()).unwrap();
+		assert!(cards().contains(&(13, "/devices/vhci/usb1/1-2/1-2:1.2/sound/card4".to_string())));
+
+		// A new pad on the same index replaces the card; the old pad's removal leaves it alone.
+		let second = set_card(13, "/devices/vhci/usb1/1-3/1-3:1.2/sound/card5".into()).unwrap();
+		remove_card(13, first);
+		assert!(cards().contains(&(13, "/devices/vhci/usb1/1-3/1-3:1.2/sound/card5".to_string())));
+
+		remove_card(13, second);
+		assert!(!cards().iter().any(|(controller, _)| *controller == 13));
+		assert_eq!(set_card(MAX_CONTROLLERS as u16, String::new()), None);
 	}
 }

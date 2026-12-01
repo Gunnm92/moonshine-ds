@@ -6,8 +6,8 @@ use pulseaudio::protocol::{self as pulse, ClientInfoList};
 use crate::session::stream::audio::buffer::PlaybackBuffer;
 use crate::session::stream::audio::microphone::MICROPHONE_RATE;
 use crate::session::stream::audio::pulse_server::{
-	Client, ClientWriter, DS_SINK_INDEX, DS_SINK_NAME, DUALSENSE_CLOCK_RATE_HZ, Error, PlaybackStream, RecordStream,
-	SINK_NAME, SOURCE_INDEX, SOURCE_NAME, ServerState, StreamState, microphone_spec, pop_missing,
+	Client, ClientWriter, DUALSENSE_CLOCK_RATE_HZ, Error, PlaybackStream, RecordStream, SINK_NAME, SOURCE_INDEX,
+	SOURCE_NAME, ServerState, StreamState, dualsense_sink_name, microphone_spec, pop_missing,
 };
 use crate::session::stream::audio::record::RecordBuffer;
 use crate::session::stream::audio::{AudioChannels, SinkSpec, log};
@@ -81,21 +81,24 @@ pub(super) fn handle_command(
 			Ok(())
 		},
 		pulse::Command::GetSinkInfo(params) => {
-			let sink = server
-				.sinks
+			let sinks = server.sinks();
+			let sink = sinks
 				.iter()
 				.find(|sink| params.index == Some(sink.index) || params.name.as_deref() == Some(sink.name.as_c_str()))
-				.unwrap_or(&server.sinks[0]);
-			write_reply(client, seq, &super::with_card_path(sink), client.protocol_version)?;
+				.unwrap_or(&sinks[0]);
+			write_reply(client, seq, sink, client.protocol_version)?;
 			Ok(())
 		},
 		pulse::Command::GetSinkInfoList => {
-			let sinks: Vec<pulse::SinkInfo> = server.sinks.iter().map(super::with_card_path).collect();
-			if let Some(path) = sinks.get(1).and_then(|s| s.props.get_bytes(c"sysfs.path")) {
-				tracing::info!(
-					"moonshine-ds: DualSense sink sysfs.path={:?}",
-					String::from_utf8_lossy(path)
-				);
+			let sinks = server.sinks();
+			for sink in sinks.iter().skip(1) {
+				if let Some(path) = sink.props.get_bytes(c"sysfs.path") {
+					tracing::info!(
+						"moonshine-ds: DualSense sink {} sysfs.path={:?}",
+						sink.index,
+						String::from_utf8_lossy(path)
+					);
+				}
 			}
 			write_reply(client, seq, &sinks, client.protocol_version)?;
 			Ok(())
@@ -222,16 +225,12 @@ pub(super) fn handle_command(
 			Ok(())
 		},
 		pulse::Command::CreatePlaybackStream(params) => {
-			// moonshine-ds, phase 0.4 (essai) : un flux vers la sortie DualSense.
-			let to_dualsense = server.sinks.len() > 1
-				&& (params.sink_index == Some(DS_SINK_INDEX)
-					|| params
-						.sink_name
-						.as_deref()
-						.is_some_and(|n| n.to_bytes() == DS_SINK_NAME.as_bytes()));
-			if to_dualsense {
+			// moonshine-ds: a stream to a controller's DualSense sink (one per USB/IP pad).
+			let dualsense_sink = server.dualsense_target(params.sink_index, params.sink_name.as_deref());
+			let to_dualsense = dualsense_sink.as_ref().map(|(controller, _)| *controller);
+			if let Some(controller) = to_dualsense {
 				tracing::info!(
-					"moonshine-ds: DUALSENSE SINK stream opened: spec={:?} map={:?} fix_channels={} props={:?}",
+					"moonshine-ds: DUALSENSE SINK stream opened for controller {controller}: spec={:?} map={:?} fix_channels={} props={:?}",
 					params.sample_spec,
 					params.channel_map,
 					params.flags.fix_channels,
@@ -269,8 +268,9 @@ pub(super) fn handle_command(
 
 			// When fix_channels is set, the client expects the stream to be fixed
 			// to the sink's channel configuration (used by winepulse for probing).
-			let (stream_spec, stream_channel_map) = if params.flags.fix_channels && to_dualsense {
-				let ds = &server.sinks[1];
+			let (stream_spec, stream_channel_map) = if let Some((_, ds)) = &dualsense_sink
+				&& params.flags.fix_channels
+			{
 				let mut fixed_spec = stream_spec;
 				fixed_spec.channels = ds.sample_spec.channels;
 				(fixed_spec, ds.channel_map.clone())
@@ -295,7 +295,7 @@ pub(super) fn handle_command(
 			let muted = params.flags.start_muted == Some(true);
 
 			// The DualSense streams keep their channel positions on the 5.1 tap (FL FR RL RR).
-			let buffer = if to_dualsense {
+			let buffer = if to_dualsense.is_some() {
 				PlaybackBuffer::new_positional(
 					stream_spec,
 					stream_channel_map.clone(),
@@ -317,8 +317,8 @@ pub(super) fn handle_command(
 					return Ok(());
 				},
 			};
-			if to_dualsense {
-				server.dualsense_restart = true;
+			if let Some(controller) = to_dualsense {
+				server.dualsense_restart[usize::from(controller)] = true;
 			}
 			let mut stream = PlaybackStream {
 				stream_index: server.next_stream_index,
@@ -368,7 +368,10 @@ pub(super) fn handle_command(
 				pop_missing(&mut stream.missing, &mut stream.requested, min_req, in_prebuf)
 			};
 
-			let sink_name = CString::new(if to_dualsense { DS_SINK_NAME } else { SINK_NAME }).unwrap();
+			let sink_name = match to_dualsense {
+				Some(controller) => CString::new(dualsense_sink_name(controller)).unwrap(),
+				None => CString::new(SINK_NAME).unwrap(),
+			};
 			let reply = pulse::CreatePlaybackStreamReply {
 				channel,
 				stream_index,
@@ -533,17 +536,13 @@ pub(super) fn handle_command(
 			Ok(())
 		},
 		pulse::Command::LookupSink(name) => {
-			let sink_name = CString::new(SINK_NAME).unwrap();
-			if name == sink_name {
-				write_reply(client, seq, &pulse::LookupReply(1), client.protocol_version)?;
-			} else if server.sinks.len() > 1 && name.as_bytes() == DS_SINK_NAME.as_bytes() {
-				write_reply(client, seq, &pulse::LookupReply(DS_SINK_INDEX), client.protocol_version)?;
-			} else {
-				pulse::write_error(
+			match server.sinks().iter().find(|sink| sink.name == name) {
+				Some(sink) => write_reply(client, seq, &pulse::LookupReply(sink.index), client.protocol_version)?,
+				None => pulse::write_error(
 					&mut ClientWriter(&mut client.outgoing),
 					seq,
 					&pulse::PulseError::NoEntity,
-				)?;
+				)?,
 			}
 			Ok(())
 		},

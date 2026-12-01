@@ -2,15 +2,19 @@ use inputtino::{
 	BatteryState as InputtinoBatterState, DeviceDefinition, Joypad, JoypadMotionType, JoypadStickPosition, PS5Joypad,
 	SwitchJoypad, XboxOneJoypad,
 };
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use strum_macros::FromRepr;
 
+use super::touch::PointerEventKind;
 use crate::session::stream::control::feedback::{
 	EnableMotionEventCommand, Feedback, RumbleCommand, SetLedCommand, TriggerEffectCommand,
 };
+use crate::session::stream::dualsense_audio;
 
 /// Configuration for the hold-to-Home gamepad button remap.
 ///
@@ -167,12 +171,11 @@ impl GamepadInfo {
 #[derive(Debug)]
 pub(crate) struct GamepadTouch {
 	pub index: u8,
-	_event_type: u8,
+	event_kind: PointerEventKind,
 	// zero: [u8; 2], // Alignment/reserved
 	pointer_id: u32,
 	pub x: f32,
 	pub y: f32,
-	pub pressure: f32,
 }
 
 impl GamepadTouch {
@@ -184,7 +187,7 @@ impl GamepadTouch {
 			+ std::mem::size_of::<u32>() // pointer_id
 			+ std::mem::size_of::<f32>() // x
 			+ std::mem::size_of::<f32>() // y
-			+ std::mem::size_of::<f32>() // pressure
+			+ std::mem::size_of::<f32>() // pressure (on the wire; unused by the DualSense)
 		;
 
 		if buffer.len() < EXPECTED_SIZE {
@@ -195,14 +198,16 @@ impl GamepadTouch {
 			return Err(());
 		}
 
+		let event_kind = PointerEventKind::from_repr(buffer[1])
+			.ok_or_else(|| tracing::warn!(event_type = buffer[1], "Unknown gamepad touch event type"))?;
+
 		Ok(Self {
 			index: buffer[0],
-			_event_type: buffer[1],
+			event_kind,
 			// zero: u16::from_le_bytes(buffer[2..4].try_into().unwrap()),
 			pointer_id: u32::from_le_bytes(buffer[4..8].try_into().unwrap()),
 			x: f32::from_le_bytes(buffer[8..12].try_into().unwrap()).clamp(0.0, 1.0),
 			y: f32::from_le_bytes(buffer[12..16].try_into().unwrap()).clamp(0.0, 1.0),
-			pressure: f32::from_le_bytes(buffer[16..20].try_into().unwrap()).clamp(0.0, 1.0),
 		})
 	}
 }
@@ -364,6 +369,55 @@ pub(crate) struct Gamepad {
 	/// The underlying pad, used to inject button presses, stick positions,
 	/// triggers, touchpad events, and motion data.
 	gamepad: Backend,
+	/// The client pointers on the touchpad's two fingers.
+	touch_slots: TouchSlots,
+	/// A USB/IP pad's DualSense sink: its controller, and the token of its card's registration.
+	dualsense_card: Option<(u16, u64)>,
+}
+
+impl Drop for Gamepad {
+	fn drop(&mut self) {
+		if let Some((controller, token)) = self.dualsense_card.take() {
+			dualsense_audio::remove_card(controller, token);
+		}
+	}
+}
+
+/// Client pointer ids on the DualSense's two touchpad fingers (slots 0 and 1).
+#[derive(Default)]
+struct TouchSlots([Option<u32>; 2]);
+
+impl TouchSlots {
+	/// The slot of a pointer, taken from a free slot when it is new. `None` when both are busy.
+	fn place(&mut self, pointer_id: u32) -> Option<usize> {
+		let slot = self
+			.slot_of(pointer_id)
+			.or_else(|| self.0.iter().position(Option::is_none))?;
+		self.0[slot] = Some(pointer_id);
+		Some(slot)
+	}
+
+	/// Frees the slot of a pointer, returning it when the pointer had one.
+	fn lift(&mut self, pointer_id: u32) -> Option<usize> {
+		let slot = self.slot_of(pointer_id)?;
+		self.0[slot] = None;
+		Some(slot)
+	}
+
+	/// Frees every slot, returning the ones that were busy.
+	fn lift_all(&mut self) -> Vec<usize> {
+		let mut busy = Vec::new();
+		for (slot, pointer_id) in self.0.iter_mut().enumerate() {
+			if pointer_id.take().is_some() {
+				busy.push(slot);
+			}
+		}
+		busy
+	}
+
+	fn slot_of(&self, pointer_id: u32) -> Option<usize> {
+		self.0.iter().position(|id| *id == Some(pointer_id))
+	}
 }
 
 enum Backend {
@@ -390,7 +444,8 @@ impl Gamepad {
 			}
 		}
 
-		let uniq = format!("00:11:22:33:{:02x}", info.index);
+		// inputtino parses this as a 6-octet MAC address (PS5 pairing info, SDL device linking).
+		let uniq = format!("00:11:22:33:00:{:02x}", info.index);
 		let phys = format!("{device_tag}{}", info.index);
 		// The udev rule recognizes the sandbox's input nodes by this name: inputtino does not set
 		// `phys` for uinput pads (Xbox, Switch), and the DualSense driver leaves it empty on its
@@ -506,6 +561,8 @@ impl Gamepad {
 
 		Ok(Self {
 			gamepad: Backend::Inputtino(gamepad),
+			touch_slots: TouchSlots::default(),
+			dualsense_card: None,
 		})
 	}
 
@@ -551,7 +608,7 @@ impl Gamepad {
 			.unwrap_or_else(|| ds5_usbip::vhci::DEFAULT_SYSFS.to_string());
 		let log: ds5_usbip::LogFn = Some(Box::new(|line: &str| tracing::debug!("ds5-usbip: {line}")));
 
-		let (pad, nodes) = tokio::task::spawn_blocking(move || {
+		let (pad, nodes, card) = tokio::task::spawn_blocking(move || {
 			let pad = UsbipDualSense::new(&sysfs, on_output, None, log).map_err(|e| e.to_string())?;
 			// The kernel makes the HID, input and sound nodes after the USB enumeration; the
 			// motion and touchpad input devices come a little after the first ones.
@@ -562,7 +619,9 @@ impl Gamepad {
 					nodes.push(node);
 				}
 			}
-			Ok::<_, String>((pad, nodes))
+			// The pad's sound card comes with its audio interface: look under the pad's own USB device.
+			let card = pad_card(Path::new(&sysfs), pad.port(), Duration::from_secs(5));
+			Ok::<_, String>((pad, nodes, card))
 		})
 		.await
 		.map_err(|e| e.to_string())??;
@@ -574,6 +633,18 @@ impl Gamepad {
 		tracing::info!(port = pad.port(), ?nodes, "USB/IP DualSense created.");
 		crate::sandbox::announce_nodes(device_tag, &nodes);
 
+		// The pad's DualSense sink appears for its controller while the pad is up (see `Drop`).
+		let dualsense_card = match card {
+			Some(card) => dualsense_audio::set_card(id, card).map(|token| (id, token)),
+			None => {
+				tracing::warn!(
+					"USB/IP DualSense {}: no sound card found; it gets no DualSense sink.",
+					info.index
+				);
+				None
+			},
+		};
+
 		for motion_type in [JoypadMotionType::ACCELERATION, JoypadMotionType::GYROSCOPE] {
 			feedback.motion(EnableMotionEventCommand {
 				id,
@@ -584,6 +655,8 @@ impl Gamepad {
 
 		Ok(Self {
 			gamepad: Backend::Usbip(pad),
+			touch_slots: TouchSlots::default(),
+			dualsense_card,
 		})
 	}
 
@@ -613,23 +686,42 @@ impl Gamepad {
 	}
 
 	pub fn touch(&mut self, touch: &GamepadTouch) {
-		let x = (touch.x * PS5Joypad::TOUCHPAD_WIDTH as f32) as u16;
-		let y = (touch.y * PS5Joypad::TOUCHPAD_HEIGHT as f32) as u16;
+		// Follow the touch lifecycle rather than pressure, which clients don't reliably fill in.
+		match touch.event_kind {
+			PointerEventKind::Down | PointerEventKind::Move => {
+				let Some(finger) = self.touch_slots.place(touch.pointer_id) else {
+					return;
+				};
+				let x = (touch.x * PS5Joypad::TOUCHPAD_WIDTH as f32) as u16;
+				let y = (touch.y * PS5Joypad::TOUCHPAD_HEIGHT as f32) as u16;
+				self.place_finger(finger as u32, x, y);
+			},
+			PointerEventKind::Up | PointerEventKind::Cancel => {
+				if let Some(finger) = self.touch_slots.lift(touch.pointer_id) {
+					self.release_finger(finger as u32);
+				}
+			},
+			PointerEventKind::CancelAll => {
+				for finger in self.touch_slots.lift_all() {
+					self.release_finger(finger as u32);
+				}
+			},
+			PointerEventKind::Hover | PointerEventKind::ButtonOnly | PointerEventKind::HoverLeave => {},
+		}
+	}
+
+	fn place_finger(&self, finger: u32, x: u16, y: u16) {
 		match &self.gamepad {
-			Backend::Inputtino(Joypad::PS5(gamepad)) => {
-				if touch.pressure > 0.5 {
-					gamepad.place_finger(touch.pointer_id, x, y);
-				} else {
-					gamepad.release_finger(touch.pointer_id);
-				}
-			},
-			Backend::Usbip(pad) => {
-				if touch.pressure > 0.5 {
-					pad.place_finger(touch.pointer_id, x, y);
-				} else {
-					pad.release_finger(touch.pointer_id);
-				}
-			},
+			Backend::Inputtino(Joypad::PS5(pad)) => pad.place_finger(finger, x, y),
+			Backend::Usbip(pad) => pad.place_finger(finger, x, y),
+			Backend::Inputtino(_) => {},
+		}
+	}
+
+	fn release_finger(&self, finger: u32) {
+		match &self.gamepad {
+			Backend::Inputtino(Joypad::PS5(pad)) => pad.release_finger(finger),
+			Backend::Usbip(pad) => pad.release_finger(finger),
 			Backend::Inputtino(_) => {},
 		}
 	}
@@ -691,5 +783,87 @@ impl Gamepad {
 			},
 			Backend::Inputtino(_) => {},
 		}
+	}
+}
+
+/// The sysfs folder of the USB device of the pad on vhci port `port`: `usbN/N-(port+1)` under the
+/// vhci-hcd, as the kernel names the root hub's port (ds5-usbip makes its nodes the same way).
+fn usb_device_dir(sysfs: &Path, port: i32) -> Option<PathBuf> {
+	for entry in fs::read_dir(sysfs).ok()?.flatten() {
+		let name = entry.file_name();
+		let Some(bus) = name
+			.to_str()
+			.and_then(|name| name.strip_prefix("usb")?.parse::<u32>().ok())
+		else {
+			continue;
+		};
+		let dir = entry.path().join(format!("{bus}-{}", port + 1));
+		if dir.is_dir() {
+			return Some(dir);
+		}
+	}
+	None
+}
+
+/// The sysfs path (without `/sys`) of the sound card under the pad's USB device `port`, waiting up to
+/// `timeout` for the kernel to make it.
+fn pad_card(sysfs: &Path, port: i32, timeout: Duration) -> Option<String> {
+	let deadline = Instant::now() + timeout;
+	loop {
+		if let Some(card) = usb_device_dir(sysfs, port).and_then(|dir| card_under(&dir)) {
+			return Some(card);
+		}
+		if Instant::now() >= deadline {
+			return None;
+		}
+		std::thread::sleep(Duration::from_millis(50));
+	}
+}
+
+/// The sound card of `device` (a USB device), as a sysfs path without `/sys`. The card is a
+/// `/sys/class/sound/cardN` link whose real path lies under the device.
+fn card_under(device: &Path) -> Option<String> {
+	let device = fs::canonicalize(device).ok()?;
+	for entry in fs::read_dir("/sys/class/sound").ok()?.flatten() {
+		if !entry.file_name().to_string_lossy().starts_with("card") {
+			continue;
+		}
+		let Ok(card) = fs::canonicalize(entry.path()) else {
+			continue;
+		};
+		if card.starts_with(&device) {
+			return Some(card.to_string_lossy().trim_start_matches("/sys").to_string());
+		}
+	}
+	None
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{TouchSlots, usb_device_dir};
+
+	#[test]
+	fn touch_slots_follow_the_pointers_and_free_them_on_lift() {
+		let mut slots = TouchSlots::default();
+		assert_eq!(slots.place(10), Some(0));
+		assert_eq!(slots.place(20), Some(1));
+		assert_eq!(slots.place(30), None, "both fingers are busy");
+		assert_eq!(slots.place(10), Some(0), "a move keeps the pointer's finger");
+		assert_eq!(slots.lift(20), Some(1));
+		assert_eq!(slots.lift(20), None, "a lifted pointer has no finger");
+		assert_eq!(slots.place(30), Some(1));
+		assert_eq!(slots.lift_all(), vec![0, 1]);
+		assert!(slots.lift_all().is_empty());
+	}
+
+	#[test]
+	fn usb_device_is_the_root_hub_port_under_its_bus() {
+		let root = std::env::temp_dir().join(format!("moonshine-usb-device-{}", std::process::id()));
+		let device = root.join("usb3").join("3-2");
+		std::fs::create_dir_all(&device).unwrap();
+		// Vhci port 1 is root hub port 2 (busid 3-2); port 0 has no device here.
+		assert_eq!(usb_device_dir(&root, 1), Some(device));
+		assert_eq!(usb_device_dir(&root, 0), None);
+		std::fs::remove_dir_all(&root).unwrap();
 	}
 }

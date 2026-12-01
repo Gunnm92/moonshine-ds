@@ -1,6 +1,7 @@
 mod commands;
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::io::{Cursor, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::time;
@@ -38,51 +39,39 @@ pub(crate) const DUALSENSE_CLOCK_RATE_HZ: u32 = 1000;
 
 const SINK_NAME: &str = "moonshine";
 
-/// moonshine-ds: sortie « DualSense » annoncée aux jeux quand le contrôleur est en `usbip`
-/// (`gamepad.dualsense`) ou quand `MOONSHINE_DS_SINK` est défini. Ses flux vont à la manette
-/// (haptique et haut-parleur), pas à la sortie principale.
-// TODO: one DualSense sink per controller. For now a single sink, bound to controller 0.
-const DS_SINK_NAME: &str =
-	"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
-const DS_SINK_INDEX: u32 = 2;
+/// moonshine-ds: one DualSense sink per USB/IP pad (`gamepad.dualsense = "usbip"`), announced to
+/// games while the pad is up. Controller N's sink has index `DS_SINK_BASE_INDEX + N`, so 16 to 31:
+/// clear of the main sink (1) and the microphone source (1). Its streams go to that controller's
+/// haptics and speaker, not to the main sink.
+const DS_SINK_BASE_INDEX: u32 = 16;
 
-/// The sysfs path (without `/sys`) of the sound card of a USB/IP DualSense on vhci-hcd, as
-/// PipeWire puts it in `sysfs.path`. winepulse follows it to the USB parent, which gives the
-/// card the controller's ContainerId.
-pub(super) fn dualsense_card_sysfs_path() -> Option<String> {
-	for entry in std::fs::read_dir("/sys/class/sound").ok()?.flatten() {
-		let name = entry.file_name();
-		if !name.to_string_lossy().starts_with("card") {
-			continue;
-		}
-		let Ok(path) = std::fs::canonicalize(entry.path()) else {
-			continue;
-		};
-		let path = path.to_string_lossy().into_owned();
-		// The only USB sound card on vhci-hcd is our DualSense's.
-		if path.contains("/vhci_hcd.") {
-			return Some(path.trim_start_matches("/sys").to_string());
-		}
-	}
-	None
+/// The name of controller N's DualSense sink: the two-digit controller index, as the kernel's USB
+/// names of the DualSense come out for controller 0.
+fn dualsense_sink_name(controller: u16) -> String {
+	const PREFIX: &str = "alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller";
+	format!("{PREFIX}-{controller:02}.analog-surround-40")
 }
 
-/// The DualSense sink with its current `sysfs.path` (the card can come after the sink).
-pub(super) fn with_card_path(sink: &pulse::SinkInfo) -> pulse::SinkInfo {
-	let mut sink = sink.clone();
-	if sink.index == DS_SINK_INDEX
-		&& let Some(path) = dualsense_card_sysfs_path()
-	{
-		let path = std::ffi::CString::new(path).unwrap_or_default();
-		sink.props.set_bytes(c"sysfs.path", path.as_bytes_with_nul());
-	}
-	sink
+/// Whether the sink `index` or `name` is the DualSense sink of `controller`.
+fn is_dualsense_sink_of(controller: u16, index: Option<u32>, name: Option<&CStr>) -> bool {
+	index == Some(DS_SINK_BASE_INDEX + u32::from(controller))
+		|| name.is_some_and(|name| name.to_bytes() == dualsense_sink_name(controller).as_bytes())
 }
 
-/// The test DualSense sink, with the properties of the controller's USB sound card.
-fn dualsense_sink(format: &pulse::FormatInfo) -> pulse::SinkInfo {
-	let mut sink = pulse::SinkInfo::new_dummy(DS_SINK_INDEX);
-	sink.name = std::ffi::CString::new(DS_SINK_NAME).unwrap();
+/// The DualSense sinks of the controllers with a sound card (`cards`, from the registry).
+fn dualsense_sinks(cards: &[(u16, String)], format: &pulse::FormatInfo) -> Vec<pulse::SinkInfo> {
+	cards
+		.iter()
+		.map(|(controller, card)| dualsense_sink(*controller, card, format))
+		.collect()
+}
+
+/// The test DualSense sink of `controller`, with the properties of its USB sound card at `card`
+/// (the sysfs path without `/sys`: winepulse follows it to the USB parent, which gives the card the
+/// controller's ContainerId).
+fn dualsense_sink(controller: u16, card: &str, format: &pulse::FormatInfo) -> pulse::SinkInfo {
+	let mut sink = pulse::SinkInfo::new_dummy(DS_SINK_BASE_INDEX + u32::from(controller));
+	sink.name = std::ffi::CString::new(dualsense_sink_name(controller)).unwrap();
 	sink.description = Some(std::ffi::CString::new("DualSense Wireless Controller Analog Surround 4.0").unwrap());
 	sink.sample_spec = pulse::SampleSpec {
 		format: pulse::SampleFormat::S16Le,
@@ -128,6 +117,8 @@ fn dualsense_sink(format: &pulse::FormatInfo) -> pulse::SinkInfo {
 		c"device.product.name",
 		c"DualSense Wireless Controller".to_bytes_with_nul(),
 	);
+	let path = std::ffi::CString::new(card).unwrap_or_default();
+	props.set_bytes(c"sysfs.path", path.as_bytes_with_nul());
 	sink
 }
 
@@ -167,9 +158,9 @@ struct PlaybackStream {
 	buffer: PlaybackBuffer,
 	volume: Vec<f32>,
 	muted: bool,
-	/// A stream to the DualSense sink: it is served by the 1 kHz DualSense clock, into the
-	/// controller tap, not the main sink.
-	dualsense: bool,
+	/// The controller of a stream to its DualSense sink: it is served by the 1 kHz DualSense clock,
+	/// into that controller's tap, not the main sink.
+	dualsense: Option<u16>,
 	/// Bytes consumed by the audio clock since the last REQUEST was sent.
 	/// Grows on every successful drain. Zeroed atomically when a REQUEST is issued.
 	/// Mirrors `pa_memblockq::missing` (signed to allow temporary negative values
@@ -290,7 +281,10 @@ impl std::io::Write for ClientWriter<'_> {
 struct ServerState {
 	server_info: pulse::ServerInfo,
 	clock_rate_hz: u32,
-	sinks: Vec<pulse::SinkInfo>,
+	/// The main sink. The DualSense sinks are made from the registry when clients look.
+	main_sink: pulse::SinkInfo,
+	/// DualSense sinks are announced (`gamepad.dualsense = "usbip"` or the test override).
+	dualsense: bool,
 	default_format_info: pulse::FormatInfo,
 	next_playback_channel_index: u32,
 	next_stream_index: u32,
@@ -306,11 +300,37 @@ struct ServerState {
 	tick_frames: usize,
 	/// Frames per DualSense tick (1 kHz), at the sink's rate.
 	dualsense_tick_frames: usize,
-	/// A DualSense stream was opened since the last chunk went to the controller.
-	dualsense_restart: bool,
+	/// Per controller: a DualSense stream was opened since its last chunk went to the controller.
+	dualsense_restart: [bool; dualsense_audio::MAX_CONTROLLERS],
 }
 
 impl ServerState {
+	/// The sinks as clients see them now: the main sink, then one DualSense sink per controller with
+	/// a sound card.
+	fn sinks(&self) -> Vec<pulse::SinkInfo> {
+		let mut sinks = vec![self.main_sink.clone()];
+		if self.dualsense {
+			sinks.extend(dualsense_sinks(&dualsense_audio::cards(), &self.default_format_info));
+		}
+		sinks
+	}
+
+	/// The DualSense sink a playback stream opened on `index` or `name` goes to, with its controller.
+	fn dualsense_target(&self, index: Option<u32>, name: Option<&CStr>) -> Option<(u16, pulse::SinkInfo)> {
+		if !self.dualsense {
+			return None;
+		}
+		dualsense_audio::cards()
+			.iter()
+			.find(|(controller, _)| is_dualsense_sink_of(*controller, index, name))
+			.map(|(controller, card)| {
+				(
+					*controller,
+					dualsense_sink(*controller, card, &self.default_format_info),
+				)
+			})
+	}
+
 	/// The microphone source, as PulseAudio describes it.
 	fn source_info(&self, running: bool) -> pulse::SourceInfo {
 		let mut format_props = pulse::Props::new();
@@ -374,8 +394,8 @@ pub(crate) struct PulseServer {
 	microphone: Option<Microphone>,
 	/// One clock tick of microphone samples.
 	microphone_samples: Vec<f32>,
-	/// One DualSense tick (1 kHz), 6 channels (FL FR FC LFE RL RR), summed.
-	dualsense_tap: Vec<f32>,
+	/// One DualSense tick (1 kHz) per controller, 6 channels (FL FR FC LFE RL RR), summed.
+	dualsense_taps: Vec<Vec<f32>>,
 
 	epoch: time::Instant,
 }
@@ -501,12 +521,8 @@ impl PulseServer {
 			server_state: ServerState {
 				server_info,
 				clock_rate_hz,
-				sinks: if dualsense {
-					tracing::info!("moonshine-ds: DualSense sink announced ({DS_SINK_NAME}).");
-					vec![dummy_sink, dualsense_sink(&default_format_info)]
-				} else {
-					vec![dummy_sink]
-				},
+				main_sink: dummy_sink,
+				dualsense,
 				default_format_info,
 				next_playback_channel_index: 0,
 				next_stream_index: 0,
@@ -519,10 +535,10 @@ impl PulseServer {
 				source_muted: false,
 				tick_frames: (sink_spec.sample_rate / clock_rate_hz) as usize,
 				dualsense_tick_frames: (sink_spec.sample_rate / DUALSENSE_CLOCK_RATE_HZ) as usize,
-				dualsense_restart: false,
+				dualsense_restart: [false; dualsense_audio::MAX_CONTROLLERS],
 			},
 			microphone_samples: vec![0.0; (MICROPHONE_RATE / clock_rate_hz) as usize],
-			dualsense_tap: Vec::new(),
+			dualsense_taps: vec![Vec::new(); dualsense_audio::MAX_CONTROLLERS],
 			microphone,
 			epoch: time::Instant::now(),
 		};
@@ -833,7 +849,11 @@ impl PulseServer {
 		// The DualSense streams are served by `dualsense_tick`, at their own rate.
 		for client in self.clients.values_mut() {
 			let mut finished = Vec::new();
-			for (id, stream) in client.playback_streams.iter_mut().filter(|(_, s)| !s.dualsense) {
+			for (id, stream) in client
+				.playback_streams
+				.iter_mut()
+				.filter(|(_, s)| s.dualsense.is_none())
+			{
 				let outcome = serve_playback_tick(
 					&mut client.outgoing,
 					client.protocol_version,
@@ -879,26 +899,28 @@ impl PulseServer {
 		Ok(())
 	}
 
-	/// One tick of the DualSense clock (1 kHz): the DualSense streams drain one tick each into the
-	/// 6-channel tap, which goes to the control loop as one chunk when a stream played.
+	/// One tick of the DualSense clock (1 kHz): each controller that has DualSense streams drains one
+	/// tick of each into its 6-channel tap. A controller's tap goes to the control loop as one chunk
+	/// when one of its streams played.
 	fn dualsense_tick(&mut self) -> Result<(), Error> {
 		let frames = self.server_state.dualsense_tick_frames;
-		self.dualsense_tap.clear();
-		self.dualsense_tap.resize(frames * 6, 0.0);
-		let mut drained = false;
+		let mut mixed = [false; dualsense_audio::MAX_CONTROLLERS];
+		let mut drained = [false; dualsense_audio::MAX_CONTROLLERS];
 
 		for client in self.clients.values_mut() {
 			let mut finished = Vec::new();
-			for (id, stream) in client.playback_streams.iter_mut().filter(|(_, s)| s.dualsense) {
-				let outcome = serve_playback_tick(
-					&mut client.outgoing,
-					client.protocol_version,
-					*id,
-					stream,
-					frames,
-					&mut self.dualsense_tap,
-				)?;
-				drained |= outcome.drained;
+			for (id, stream) in client.playback_streams.iter_mut() {
+				let Some(controller) = stream.dualsense else {
+					continue;
+				};
+				let tap = &mut self.dualsense_taps[usize::from(controller)];
+				if !std::mem::replace(&mut mixed[usize::from(controller)], true) {
+					tap.clear();
+					tap.resize(frames * 6, 0.0);
+				}
+				let outcome =
+					serve_playback_tick(&mut client.outgoing, client.protocol_version, *id, stream, frames, tap)?;
+				drained[usize::from(controller)] |= outcome.drained;
 				if outcome.finished {
 					finished.push(*id);
 				}
@@ -906,10 +928,17 @@ impl PulseServer {
 			finish_streams(client, &finished)?;
 		}
 
-		// One chunk per tick for the control loop; dropped there if it falls behind.
-		if drained {
-			let restart = std::mem::take(&mut self.server_state.dualsense_restart);
-			dualsense_audio::try_send(DualSenseAudioChunk::from_surround51(&self.dualsense_tap, restart));
+		// One chunk per controller per tick for the control loop; dropped there if it falls behind.
+		for controller in 0..dualsense_audio::MAX_CONTROLLERS {
+			if !drained[controller] {
+				continue;
+			}
+			let restart = std::mem::take(&mut self.server_state.dualsense_restart[controller]);
+			dualsense_audio::try_send(DualSenseAudioChunk::from_surround51(
+				controller as u16,
+				&self.dualsense_taps[controller],
+				restart,
+			));
 		}
 
 		self.flush_all_clients();
@@ -986,7 +1015,7 @@ fn serve_playback_tick(
 	if matches!(stream.state, StreamState::Playing | StreamState::Draining(_)) {
 		let buffer_len = stream.buffer.len_bytes();
 
-		let vol: &[f32] = if stream.dualsense {
+		let vol: &[f32] = if stream.dualsense.is_some() {
 			&UNITY_VOL[..6]
 		} else if stream.muted {
 			&ZERO_VOL[..stream.volume.len()]
@@ -1112,7 +1141,7 @@ mod tests {
 			buffer,
 			volume: vec![1.0; 2],
 			muted: false,
-			dualsense: true,
+			dualsense: Some(0),
 			missing: 0,
 			requested: 0,
 			played_bytes: 0,
@@ -1272,5 +1301,54 @@ mod tests {
 		let tail = &samples[samples.len() - 8000..];
 		let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
 		assert!(rms > 0.2, "the recording is too quiet (RMS {rms})");
+	}
+}
+
+#[cfg(test)]
+mod dualsense_sink_tests {
+	use std::ffi::CString;
+
+	use super::*;
+
+	fn format() -> pulse::FormatInfo {
+		pulse::FormatInfo {
+			encoding: pulse::FormatEncoding::Pcm,
+			props: pulse::Props::new(),
+		}
+	}
+
+	#[test]
+	fn controller_sinks_have_their_own_name_and_index() {
+		assert_eq!(
+			dualsense_sink_name(0),
+			"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40"
+		);
+		assert_eq!(
+			dualsense_sink_name(12),
+			"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-12.analog-surround-40"
+		);
+		// Indices 16 to 31 for controllers 0 to 15: never the main sink (1).
+		let cards = vec![(0, "/devices/a/card1".to_string()), (3, "/devices/b/card7".to_string())];
+		let sinks = dualsense_sinks(&cards, &format());
+		assert_eq!(sinks.iter().map(|sink| sink.index).collect::<Vec<_>>(), [16, 19]);
+		assert_eq!(sinks[1].name.to_bytes(), dualsense_sink_name(3).as_bytes());
+		let path = sinks[1].props.get_bytes(c"sysfs.path").unwrap();
+		assert_eq!(String::from_utf8_lossy(path).trim_end_matches('\0'), "/devices/b/card7");
+	}
+
+	#[test]
+	fn a_stream_finds_its_controller_by_index_or_name() {
+		let name = CString::new(dualsense_sink_name(3)).unwrap();
+		assert!(is_dualsense_sink_of(3, Some(19), None));
+		assert!(is_dualsense_sink_of(3, None, Some(name.as_c_str())));
+		assert!(
+			!is_dualsense_sink_of(0, Some(19), None),
+			"the index belongs to controller 3"
+		);
+		assert!(
+			!is_dualsense_sink_of(0, Some(1), None),
+			"the main sink is not a DualSense sink"
+		);
+		assert!(!is_dualsense_sink_of(0, None, Some(name.as_c_str())));
 	}
 }

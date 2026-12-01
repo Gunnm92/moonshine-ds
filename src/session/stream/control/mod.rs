@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,6 +191,14 @@ impl<'a> ControlMessage<'a> {
 			ControlMessageType::LossStats => Ok(Self::LossStats),
 			ControlMessageType::FrameStats => Ok(Self::FrameStats),
 			ControlMessageType::InputData => {
+				if buffer.len() < 8 {
+					tracing::warn!(
+						"Expected input data message of at least 8 bytes, got {} bytes.",
+						buffer.len()
+					);
+					return Err(());
+				}
+
 				// Length of the input event, excluding the length itself.
 				let length = u32::from_be_bytes(buffer[4..8].try_into().unwrap());
 				if length as usize != buffer.len() - 8 {
@@ -570,7 +579,8 @@ async fn run_control_loop(
 
 	// DualSense audio: chunks from the Pulse server, when the DualSense sink is enabled.
 	let audio_rx = dualsense.then(dualsense_audio::register);
-	let mut forwarder = Forwarder::default();
+	// One forwarder per controller: each keeps its own speaker generation, positions and sequences.
+	let mut forwarders: BTreeMap<u16, Forwarder> = BTreeMap::new();
 	let mut audio_stats = AudioStats::default();
 	let mut probe = dualsense_audio::BurstProbe::enabled().then(dualsense_audio::BurstProbe::default);
 
@@ -627,7 +637,6 @@ async fn run_control_loop(
 		if let Some(audio_rx) = &audio_rx {
 			let features = dualsense_audio::client_features()
 				.unwrap_or(dualsense_audio::FEATURE_HAPTICS_PCM | dualsense_audio::FEATURE_SPEAKER_PCM);
-			let owner = dualsense_audio::owner(dualsense_audio::CONTROLLER);
 			while let Ok(chunk) = audio_rx.try_recv() {
 				audio_stats.chunks += 1;
 				if let Some(probe) = &mut probe {
@@ -636,7 +645,12 @@ async fn run_control_loop(
 				let peak = |samples: &[i16]| samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
 				audio_stats.haptics_peak = audio_stats.haptics_peak.max(peak(&chunk.haptics));
 				audio_stats.speaker_peak = audio_stats.speaker_peak.max(peak(&chunk.speaker));
-				let packets = forwarder.packets(&chunk, Instant::now(), features, owner);
+				let owner = dualsense_audio::owner(chunk.controller);
+				let packets =
+					forwarders
+						.entry(chunk.controller)
+						.or_default()
+						.packets(&chunk, Instant::now(), features, owner);
 				for payload in &packets {
 					match u16::from_le_bytes([payload[0], payload[1]]) {
 						0x5601 => audio_stats.haptics_packets += 1,
@@ -665,7 +679,7 @@ async fn run_control_loop(
 						speaker_packets = audio_stats.speaker_packets,
 						haptics_peak = audio_stats.haptics_peak,
 						speaker_peak = audio_stats.speaker_peak,
-						owner,
+						controllers = forwarders.len(),
 						no_peer = audio_stats.no_peer,
 						send_failed = audio_stats.send_failed,
 						"moonshine-ds: DualSense audio (last 5 s)."
@@ -697,7 +711,8 @@ async fn run_control_loop(
 			Ok(Some(Event::Receive { ref packet, .. })) => {
 				let mut control_message = match ControlMessage::from_bytes(packet.data()) {
 					Ok(control_message) => control_message,
-					Err(()) => break,
+					// Skip messages we can't parse (e.g. types from newer clients) instead of ending the session.
+					Err(()) => continue,
 				};
 				tracing::trace!("Received control message: {control_message:?}");
 
@@ -825,4 +840,19 @@ async fn run_control_loop(
 	// returns. Without this, the next session's control stream may
 	// fail to bind to the same port.
 	drop(host);
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{ControlMessage, ControlMessageType};
+
+	#[test]
+	fn input_data_rejects_a_truncated_event_length() {
+		let mut message = [0; 7];
+		message[..2].copy_from_slice(&(ControlMessageType::InputData as u16).to_le_bytes());
+		for body_len in 0u16..4 {
+			message[2..4].copy_from_slice(&body_len.to_le_bytes());
+			assert!(ControlMessage::from_bytes(&message[..4 + usize::from(body_len)]).is_err());
+		}
+	}
 }
