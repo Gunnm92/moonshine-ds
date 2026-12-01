@@ -6,8 +6,8 @@ use pulseaudio::protocol::{self as pulse, ClientInfoList};
 use crate::session::stream::audio::buffer::PlaybackBuffer;
 use crate::session::stream::audio::microphone::MICROPHONE_RATE;
 use crate::session::stream::audio::pulse_server::{
-	Client, ClientWriter, DS_SINK_INDEX, DS_SINK_NAME, Error, PlaybackStream, RecordStream, SINK_NAME, SOURCE_INDEX, SOURCE_NAME, ServerState,
-	StreamState, microphone_spec, pop_missing,
+	Client, ClientWriter, DS_SINK_INDEX, DS_SINK_NAME, Error, PlaybackStream, RecordStream, SINK_NAME, SOURCE_INDEX,
+	SOURCE_NAME, ServerState, StreamState, microphone_spec, pop_missing,
 };
 use crate::session::stream::audio::record::RecordBuffer;
 use crate::session::stream::audio::{AudioChannels, log};
@@ -86,11 +86,18 @@ pub(super) fn handle_command(
 				.iter()
 				.find(|sink| params.index == Some(sink.index) || params.name.as_deref() == Some(sink.name.as_c_str()))
 				.unwrap_or(&server.sinks[0]);
-			write_reply(client, seq, sink, client.protocol_version)?;
+			write_reply(client, seq, &super::with_card_path(sink), client.protocol_version)?;
 			Ok(())
 		},
 		pulse::Command::GetSinkInfoList => {
-			write_reply(client, seq, &server.sinks, client.protocol_version)?;
+			let sinks: Vec<pulse::SinkInfo> = server.sinks.iter().map(super::with_card_path).collect();
+			if let Some(path) = sinks.get(1).and_then(|s| s.props.get_bytes(c"sysfs.path")) {
+				tracing::info!(
+					"moonshine-ds: DualSense sink sysfs.path={:?}",
+					String::from_utf8_lossy(path)
+				);
+			}
+			write_reply(client, seq, &sinks, client.protocol_version)?;
 			Ok(())
 		},
 		pulse::Command::GetSourceInfo(params) => {
@@ -218,7 +225,10 @@ pub(super) fn handle_command(
 			// moonshine-ds, phase 0.4 (essai) : un flux vers la sortie DualSense.
 			let to_dualsense = server.sinks.len() > 1
 				&& (params.sink_index == Some(DS_SINK_INDEX)
-					|| params.sink_name.as_deref().is_some_and(|n| n.to_bytes() == DS_SINK_NAME.as_bytes()));
+					|| params
+						.sink_name
+						.as_deref()
+						.is_some_and(|n| n.to_bytes() == DS_SINK_NAME.as_bytes()));
 			if to_dualsense {
 				tracing::info!(
 					"moonshine-ds: DUALSENSE SINK stream opened: spec={:?} map={:?} fix_channels={} props={:?}",

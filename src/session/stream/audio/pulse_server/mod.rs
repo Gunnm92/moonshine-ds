@@ -34,8 +34,42 @@ const SINK_NAME: &str = "moonshine";
 
 /// moonshine-ds, phase 0.4 (essai) : sortie « DualSense » annoncée aux jeux quand
 /// `MOONSHINE_DS_SINK` est défini. Ses flux sont journalisés et mis en sourdine.
-const DS_SINK_NAME: &str = "alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
+const DS_SINK_NAME: &str =
+	"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
 const DS_SINK_INDEX: u32 = 2;
+
+/// The sysfs path (without `/sys`) of the sound card of a USB/IP DualSense on vhci-hcd, as
+/// PipeWire puts it in `sysfs.path`. winepulse follows it to the USB parent, which gives the
+/// card the controller's ContainerId.
+pub(super) fn dualsense_card_sysfs_path() -> Option<String> {
+	for entry in std::fs::read_dir("/sys/class/sound").ok()?.flatten() {
+		let name = entry.file_name();
+		if !name.to_string_lossy().starts_with("card") {
+			continue;
+		}
+		let Ok(path) = std::fs::canonicalize(entry.path()) else {
+			continue;
+		};
+		let path = path.to_string_lossy().into_owned();
+		// The only USB sound card on vhci-hcd is our DualSense's.
+		if path.contains("/vhci_hcd.") {
+			return Some(path.trim_start_matches("/sys").to_string());
+		}
+	}
+	None
+}
+
+/// The DualSense sink with its current `sysfs.path` (the card can come after the sink).
+pub(super) fn with_card_path(sink: &pulse::SinkInfo) -> pulse::SinkInfo {
+	let mut sink = sink.clone();
+	if sink.index == DS_SINK_INDEX
+		&& let Some(path) = dualsense_card_sysfs_path()
+	{
+		let path = std::ffi::CString::new(path).unwrap_or_default();
+		sink.props.set_bytes(c"sysfs.path", path.as_bytes_with_nul());
+	}
+	sink
+}
 
 /// The test DualSense sink, with the properties of the controller's USB sound card.
 fn dualsense_sink(format: &pulse::FormatInfo) -> pulse::SinkInfo {
@@ -58,18 +92,34 @@ fn dualsense_sink(format: &pulse::FormatInfo) -> pulse::SinkInfo {
 	sink.formats[0] = format.clone();
 	let props = &mut sink.props;
 	props.set(pulse::Prop::DeviceBus, c"usb");
-	props.set(pulse::Prop::DeviceVendorId, c"054c");
-	props.set(pulse::Prop::DeviceProductId, c"0ce6");
-	props.set(pulse::Prop::DeviceSerial, c"Sony_Interactive_Entertainment_DualSense_Wireless_Controller");
+	props.set(pulse::Prop::DeviceVendorId, c"0x054c");
+	props.set(pulse::Prop::DeviceProductId, c"0x0ce6");
+	props.set_bytes(
+		c"device.profile.description",
+		c"Analog Surround 4.0".to_bytes_with_nul(),
+	);
+	props.set(
+		pulse::Prop::DeviceSerial,
+		c"Sony_Interactive_Entertainment_DualSense_Wireless_Controller",
+	);
 	props.set(pulse::Prop::DeviceBusPath, c"platform-vhci_hcd.0-usb-0:1:1.0");
 	props.set(pulse::Prop::DeviceClass, c"sound");
 	props.set(pulse::Prop::DeviceFormFactor, c"headset");
 	props.set(pulse::Prop::DeviceString, c"surround40");
 	props.set(pulse::Prop::DeviceApi, c"alsa");
 	props.set(pulse::Prop::DeviceIconName, c"audio-headset-usb");
-	props.set_bytes(c"device.description", c"DualSense Wireless Controller".to_bytes_with_nul());
-	props.set_bytes(c"device.vendor.name", c"Sony Interactive Entertainment".to_bytes_with_nul());
-	props.set_bytes(c"device.product.name", c"DualSense Wireless Controller".to_bytes_with_nul());
+	props.set_bytes(
+		c"device.description",
+		c"DualSense Wireless Controller".to_bytes_with_nul(),
+	);
+	props.set_bytes(
+		c"device.vendor.name",
+		c"Sony Interactive Entertainment".to_bytes_with_nul(),
+	);
+	props.set_bytes(
+		c"device.product.name",
+		c"DualSense Wireless Controller".to_bytes_with_nul(),
+	);
 	sink
 }
 

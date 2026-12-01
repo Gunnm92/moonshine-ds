@@ -318,5 +318,20 @@ propriétés.
   apparaissent, PCM 4 canaux reçu **identique bit pour bit** à ce qui est
   joué (`aplay`, après 20 ms de silence de démarrage), cadence temps réel
   (2,1 s pour 2 s), détachement propre à l'arrêt.
-- [ ] Phase 2 : DualSense USB/IP dans Moonshine (à la place d'uhid), puis
-  refaire l'essai 0.4 (flux 4 canaux vers la sortie DualSense).
+- [x] Phase 2 (01/12, 19 h) : `[stream.control.gamepad] dualsense = "usbip"`
+  (repli uhid), `Gamepad` avec une variante USB/IP (`UsbipDualSense`), retours
+  (vibrations, LED, gâchettes) vers le client, nœuds annoncés au bac à sable.
+  **Validé en direct** : une seule DualSense (USB/IP, port vhci 0), reconnue
+  dans Steam et God of War.
+- [x] **Essai 0.4 refait : chemin 4b validé (01/12, 19 h 11).** Avec
+  `sysfs.path` (carte son de la manette USB/IP, que winepulse suit jusqu'au
+  parent USB) et `device.vendor.id=0x054c` / `device.product.id=0x0ce6` au
+  format PipeWire, God of War ouvre un **flux 4 canaux** (FL FR RL RR,
+  48 kHz, `fix_channels=false`) vers la sortie DualSense de Moonshine. Sans
+  `sysfs.path` : aucun flux. Propriétés lues par winepulse (proton-cachyos
+  11) : `device.bus`, `device.class`, `device.vendor.id`, `device.product.id`,
+  `device.product.name`, `device.profile.description`, `sysfs.path`.
+  God of War envoie aussi des rapports de sortie avec vibrations à 0
+  (haptiques par l'audio).
+- [ ] Phase 3 : lire le PCM de la sortie DualSense (canaux 3-4 → `0x5601`,
+  1-2 → `0x5602`) et l'envoyer au client.

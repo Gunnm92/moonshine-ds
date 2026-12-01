@@ -294,7 +294,7 @@ impl GamepadSlot {
 		timer_wake: Arc<Notify>,
 		device_tag: &str,
 	) -> Result<Self, ()> {
-		let gamepad = Gamepad::new(info, feedback_tx.clone(), device_tag).await?;
+		let gamepad = Gamepad::new(info, feedback_tx.clone(), device_tag, config).await?;
 		Ok(Self {
 			gamepad,
 			remap: HoldToHome::new(config),

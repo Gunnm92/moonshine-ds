@@ -2400,6 +2400,7 @@ dependencies = [
  "crossbeam-channel",
  "dasp_sample",
  "dirs",
+ "ds5-usbip",
  "fec-rs",
  "ferriscope",
  "ferriscope-smithay",

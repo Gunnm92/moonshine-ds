@@ -2,6 +2,8 @@ use inputtino::{
 	BatteryState as InputtinoBatterState, DeviceDefinition, Joypad, JoypadMotionType, JoypadStickPosition, PS5Joypad,
 	SwitchJoypad, XboxOneJoypad,
 };
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use strum_macros::FromRepr;
 use tokio::sync::mpsc;
@@ -50,12 +52,31 @@ impl Default for HomeButtonConfig {
 	}
 }
 
+/// How a PlayStation pad of the client is made on the host (moonshine-ds).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DualSenseBackend {
+	/// A uhid DualSense (inputtino): no sound card, so no HD haptics or speaker.
+	#[default]
+	Uhid,
+	/// A USB DualSense on vhci-hcd (USB/IP, crate `ds5-usbip`): HID and sound card under one USB
+	/// parent, as a real wired DualSense. Falls back to uhid when vhci-hcd is not usable.
+	Usbip,
+}
+
 /// Configuration for gamepad input handling.
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamepadConfig {
 	/// Configuration for the hold-to-Home button remap.
 	pub home_button: HomeButtonConfig,
+
+	/// How the client's DualSense pads are made: "uhid" (default) or "usbip".
+	pub dualsense: DualSenseBackend,
+
+	/// The sysfs folder of vhci-hcd for "usbip" (default /sys/devices/platform/vhci_hcd.0).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub vhci_sysfs: Option<String>,
 }
 
 #[derive(Debug, FromRepr)]
@@ -341,9 +362,16 @@ impl GamepadBattery {
 }
 
 pub(crate) struct Gamepad {
-	/// The underlying inputtino joypad, used to inject button presses, stick
-	/// positions, triggers, touchpad events, and motion data.
-	gamepad: inputtino::Joypad,
+	/// The underlying pad, used to inject button presses, stick positions,
+	/// triggers, touchpad events, and motion data.
+	gamepad: Backend,
+}
+
+enum Backend {
+	/// An inputtino joypad (uinput or uhid).
+	Inputtino(inputtino::Joypad),
+	/// A USB/IP DualSense (moonshine-ds).
+	Usbip(ds5_usbip::pad::UsbipDualSense),
 }
 
 impl Gamepad {
@@ -354,7 +382,15 @@ impl Gamepad {
 		info: &GamepadInfo,
 		feedback_tx: mpsc::Sender<FeedbackCommand>,
 		device_tag: &str,
+		config: &GamepadConfig,
 	) -> Result<Self, ()> {
+		if matches!(info.kind, GamepadKind::PlayStation) && config.dualsense == DualSenseBackend::Usbip {
+			match Self::new_usbip(info, &feedback_tx, device_tag, config).await {
+				Ok(gamepad) => return Ok(gamepad),
+				Err(e) => tracing::warn!("USB/IP DualSense unavailable ({e}); using a uhid DualSense."),
+			}
+		}
+
 		let uniq = format!("00:11:22:33:{:02x}", info.index);
 		let phys = format!("{device_tag}{}", info.index);
 		// The udev rule recognizes the sandbox's input nodes by this name: inputtino does not set
@@ -473,66 +509,196 @@ impl Gamepad {
 			crate::sandbox::announce_nodes(device_tag, &nodes);
 		}
 
-		Ok(Self { gamepad })
+		Ok(Self {
+			gamepad: Backend::Inputtino(gamepad),
+		})
+	}
+
+	/// A USB/IP DualSense (moonshine-ds): its output reports go to the client as feedback, and its
+	/// nodes are announced to the sandbox (they carry no `phys` tag).
+	async fn new_usbip(
+		info: &GamepadInfo,
+		feedback_tx: &mpsc::Sender<FeedbackCommand>,
+		device_tag: &str,
+		config: &GamepadConfig,
+	) -> Result<Self, String> {
+		use ds5_usbip::pad::{OutputEvent, UsbipDualSense};
+
+		let id = info.index as u16;
+		let tx = feedback_tx.clone();
+		let on_output = Box::new(move |event: OutputEvent| {
+			let command = match event {
+				OutputEvent::Rumble { low, high } => FeedbackCommand::Rumble(RumbleCommand {
+					id,
+					low_frequency: low,
+					high_frequency: high,
+				}),
+				OutputEvent::Led { r, g, b } => FeedbackCommand::SetLed(SetLedCommand { id, rgb: (r, g, b) }),
+				OutputEvent::TriggerEffect {
+					flags,
+					type_left,
+					type_right,
+					left,
+					right,
+				} => FeedbackCommand::TriggerEffect(TriggerEffectCommand {
+					id,
+					trigger_event_flags: flags,
+					type_left,
+					type_right,
+					left,
+					right,
+				}),
+			};
+			// Called from the USB/IP session's thread, outside the runtime.
+			let _ = tx.blocking_send(command);
+		});
+		let sysfs = config
+			.vhci_sysfs
+			.clone()
+			.unwrap_or_else(|| ds5_usbip::vhci::DEFAULT_SYSFS.to_string());
+		let log: ds5_usbip::LogFn = Some(Box::new(|line: &str| tracing::debug!("ds5-usbip: {line}")));
+
+		let (pad, nodes) = tokio::task::spawn_blocking(move || {
+			let pad = UsbipDualSense::new(&sysfs, on_output, None, log).map_err(|e| e.to_string())?;
+			// The kernel makes the HID, input and sound nodes after the USB enumeration; the
+			// motion and touchpad input devices come a little after the first ones.
+			let mut nodes = pad.sysfs_nodes(Duration::from_secs(3));
+			std::thread::sleep(Duration::from_millis(500));
+			for node in pad.sysfs_nodes(Duration::ZERO) {
+				if !nodes.contains(&node) {
+					nodes.push(node);
+				}
+			}
+			Ok::<_, String>((pad, nodes))
+		})
+		.await
+		.map_err(|e| e.to_string())??;
+
+		if nodes.is_empty() {
+			return Err("the kernel made no node for the pad".into());
+		}
+		let nodes: Vec<String> = nodes.iter().map(|n| n.to_string_lossy().into_owned()).collect();
+		tracing::info!(port = pad.port(), ?nodes, "USB/IP DualSense created.");
+		crate::sandbox::announce_nodes(device_tag, &nodes);
+
+		for motion_type in [JoypadMotionType::ACCELERATION, JoypadMotionType::GYROSCOPE] {
+			let _ = feedback_tx
+				.send(FeedbackCommand::EnableMotionEvent(EnableMotionEventCommand {
+					id,
+					report_rate: 100,
+					motion_type: motion_type as u8,
+				}))
+				.await;
+		}
+
+		Ok(Self {
+			gamepad: Backend::Usbip(pad),
+		})
 	}
 
 	/// Apply button flags to the gamepad.
 	pub fn set_pressed(&self, button_flags: u32) {
-		self.gamepad.set_pressed(button_flags as i32);
+		match &self.gamepad {
+			Backend::Inputtino(gamepad) => gamepad.set_pressed(button_flags as i32),
+			Backend::Usbip(pad) => pad.set_pressed(button_flags as i32),
+		}
 	}
 
 	/// Apply a gamepad update (sticks, triggers) to the device.
 	pub fn apply_update(&self, update: &GamepadUpdate) {
-		// Send analog triggers.
-		self.gamepad
-			.set_stick(JoypadStickPosition::LS, update.left_stick.0, update.left_stick.1);
-		self.gamepad
-			.set_stick(JoypadStickPosition::RS, update.right_stick.0, update.right_stick.1);
-		self.gamepad
-			.set_triggers(update.left_trigger as i16, update.right_trigger as i16);
+		match &self.gamepad {
+			Backend::Inputtino(gamepad) => {
+				gamepad.set_stick(JoypadStickPosition::LS, update.left_stick.0, update.left_stick.1);
+				gamepad.set_stick(JoypadStickPosition::RS, update.right_stick.0, update.right_stick.1);
+				gamepad.set_triggers(update.left_trigger as i16, update.right_trigger as i16);
+			},
+			Backend::Usbip(pad) => {
+				use ds5_usbip::pad::Stick;
+				pad.set_stick(Stick::Left, update.left_stick.0, update.left_stick.1);
+				pad.set_stick(Stick::Right, update.right_stick.0, update.right_stick.1);
+				pad.set_triggers(update.left_trigger as i16, update.right_trigger as i16);
+			},
+		}
 	}
 
 	pub fn touch(&mut self, touch: &GamepadTouch) {
-		if let Joypad::PS5(gamepad) = &self.gamepad {
-			if touch.pressure > 0.5 {
-				gamepad.place_finger(
-					touch.pointer_id,
-					(touch.x * PS5Joypad::TOUCHPAD_WIDTH as f32) as u16,
-					(touch.y * PS5Joypad::TOUCHPAD_HEIGHT as f32) as u16,
-				);
-			} else {
-				gamepad.release_finger(touch.pointer_id);
-			}
+		let x = (touch.x * PS5Joypad::TOUCHPAD_WIDTH as f32) as u16;
+		let y = (touch.y * PS5Joypad::TOUCHPAD_HEIGHT as f32) as u16;
+		match &self.gamepad {
+			Backend::Inputtino(Joypad::PS5(gamepad)) => {
+				if touch.pressure > 0.5 {
+					gamepad.place_finger(touch.pointer_id, x, y);
+				} else {
+					gamepad.release_finger(touch.pointer_id);
+				}
+			},
+			Backend::Usbip(pad) => {
+				if touch.pressure > 0.5 {
+					pad.place_finger(touch.pointer_id, x, y);
+				} else {
+					pad.release_finger(touch.pointer_id);
+				}
+			},
+			Backend::Inputtino(_) => {},
 		}
 	}
 
 	pub fn set_motion(&self, motion: &GamepadMotion) {
-		if let Joypad::PS5(gamepad) = &self.gamepad {
-			gamepad.set_motion(
-				motion.motion_type,
-				motion.x.to_radians(),
-				motion.y.to_radians(),
-				motion.z.to_radians(),
-			);
+		match &self.gamepad {
+			Backend::Inputtino(Joypad::PS5(gamepad)) => {
+				gamepad.set_motion(
+					motion.motion_type,
+					motion.x.to_radians(),
+					motion.y.to_radians(),
+					motion.z.to_radians(),
+				);
+			},
+			Backend::Usbip(pad) => {
+				use ds5_usbip::pad::MotionKind;
+				// Moonlight sends the gyroscope in deg/s and the accelerometer in m/s^2: only the
+				// gyroscope is converted (to rad/s).
+				match motion.motion_type {
+					JoypadMotionType::GYROSCOPE => pad.set_motion(
+						MotionKind::Gyroscope,
+						motion.x.to_radians(),
+						motion.y.to_radians(),
+						motion.z.to_radians(),
+					),
+					_ => pad.set_motion(MotionKind::Acceleration, motion.x, motion.y, motion.z),
+				}
+			},
+			Backend::Inputtino(_) => {},
 		}
 	}
 
 	pub fn set_battery(&self, gamepad_battery: &GamepadBattery) {
-		if let Joypad::PS5(gamepad) = &self.gamepad {
-			let state = match gamepad_battery.battery_state {
-				BatteryState::Discharging => InputtinoBatterState::BATTERY_DISCHARGING,
-				BatteryState::Charging => InputtinoBatterState::BATTERY_CHARGHING,
-				BatteryState::Full => InputtinoBatterState::BATTERY_FULL,
-				BatteryState::NotPresent => return,
-				BatteryState::NotCharging => return,
-				BatteryState::Unknown => return,
-				_ => {
-					tracing::warn!("Unknown battery state: {:?}", gamepad_battery.battery_state);
-					return;
-				},
-			};
-
-			gamepad.set_battery(state, gamepad_battery.battery_percentage);
+		match &self.gamepad {
+			Backend::Inputtino(Joypad::PS5(gamepad)) => {
+				let state = match gamepad_battery.battery_state {
+					BatteryState::Discharging => InputtinoBatterState::BATTERY_DISCHARGING,
+					BatteryState::Charging => InputtinoBatterState::BATTERY_CHARGHING,
+					BatteryState::Full => InputtinoBatterState::BATTERY_FULL,
+					BatteryState::NotPresent => return,
+					BatteryState::NotCharging => return,
+					BatteryState::Unknown => return,
+					_ => {
+						tracing::warn!("Unknown battery state: {:?}", gamepad_battery.battery_state);
+						return;
+					},
+				};
+				gamepad.set_battery(state, gamepad_battery.battery_percentage);
+			},
+			Backend::Usbip(pad) => {
+				use ds5_usbip::pad::Battery;
+				let state = match gamepad_battery.battery_state {
+					BatteryState::Discharging => Battery::Discharging,
+					BatteryState::Charging => Battery::Charging,
+					BatteryState::Full => Battery::Full,
+					_ => return,
+				};
+				pad.set_battery(state, gamepad_battery.battery_percentage);
+			},
+			Backend::Inputtino(_) => {},
 		}
 	}
 }
