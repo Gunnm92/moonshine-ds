@@ -22,6 +22,7 @@ use self::{
 };
 
 use crate::session::stream::control::FeedbackCommand;
+use crate::session::stream::dualsense_audio::{self, SpeakerBinding};
 
 pub(crate) mod gamepad;
 mod keyboard;
@@ -48,6 +49,7 @@ enum InputEventType {
 	GamepadBattery = 0x55000007,
 	GamepadUpdate = 0x0000000C,
 	GamepadEnableHaptics = 0x0000000D,
+	SpeakerBinding = 0x55000009,
 	Utf8Text = 0x00000017,
 }
 
@@ -70,6 +72,7 @@ enum InputEvent {
 	GamepadBattery(GamepadBattery),
 	GamepadUpdate(GamepadUpdate),
 	GamepadEnableHaptics,
+	SpeakerBinding(SpeakerBinding),
 	Utf8Text(String),
 }
 
@@ -119,6 +122,9 @@ impl InputEvent {
 				Ok(InputEvent::GamepadUpdate(GamepadUpdate::from_bytes(&buffer[4..])?))
 			},
 			Some(InputEventType::GamepadEnableHaptics) => Ok(InputEvent::GamepadEnableHaptics),
+			Some(InputEventType::SpeakerBinding) => {
+				Ok(InputEvent::SpeakerBinding(SpeakerBinding::from_bytes(&buffer[4..])?))
+			},
 			Some(InputEventType::Utf8Text) => {
 				let text = String::from_utf8(buffer[4..].to_vec())
 					.map_err(|e| tracing::warn!("Invalid UTF-8 in text event: {e}"))?;
@@ -235,6 +241,14 @@ impl InputHandler {
 			InputEvent::Pen(event) => {
 				tracing::trace!("Pen input: {event:?}");
 				self.compositor.send(pen_event(&self.compositor, &event));
+			},
+			InputEvent::SpeakerBinding(binding) => {
+				tracing::debug!(
+					"Controller {} speaker bound to owner {:#x}",
+					binding.controller,
+					binding.owner
+				);
+				dualsense_audio::set_owner(binding.controller, binding.owner);
 			},
 			InputEvent::Utf8Text(text) => {
 				tracing::trace!("Typing clipboard text.");

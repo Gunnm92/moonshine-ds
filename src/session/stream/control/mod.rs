@@ -20,6 +20,7 @@ use crate::session::compositor::{
 };
 use crate::session::manager::SessionShutdownReason;
 use crate::session::stream::StartSignal;
+use crate::session::stream::dualsense_audio::{self, Forwarder};
 use crate::session::stream::video::VideoStreamHandle;
 
 mod feedback;
@@ -391,6 +392,53 @@ impl ControlStream {
 	}
 }
 
+/// DualSense audio counters, logged every 5 s (moonshine-ds diagnostics).
+struct AudioStats {
+	since: Instant,
+	chunks: u64,
+	haptics_packets: u64,
+	speaker_packets: u64,
+	haptics_peak: u16,
+	speaker_peak: u16,
+	no_peer: u64,
+}
+
+impl Default for AudioStats {
+	fn default() -> Self {
+		Self {
+			since: Instant::now(),
+			chunks: 0,
+			haptics_packets: 0,
+			speaker_packets: 0,
+			haptics_peak: 0,
+			speaker_peak: 0,
+			no_peer: 0,
+		}
+	}
+}
+
+/// Sends an encrypted packet on the audio channel, unreliable: ENet drops it rather than
+/// retransmitting late audio.
+fn send_unreliable_to_peer(
+	host: &mut Host,
+	peer_id: tokio_enet::PeerId,
+	key: &[u8],
+	sequence_number: u32,
+	payload: &[u8],
+) {
+	if let Ok(packet) = encode_control(key, sequence_number, payload)
+		&& let Some(peer) = host.peer_mut(peer_id)
+		&& peer.state() == PeerState::Connected
+	{
+		let _ = peer
+			.send(
+				dualsense_audio::CHANNEL,
+				Packet::new(packet.as_slice(), PacketMode::UnreliableSequenced),
+			)
+			.map_err(|e| tracing::warn!("Failed to send audio to peer: {e}"));
+	}
+}
+
 /// Build the payload for an HDR mode control message (type 0x010e).
 ///
 /// Format matches Sunshine's `control_hdr_mode_t`:
@@ -512,6 +560,11 @@ async fn run_control_loop(
 	// Create a channel over which we can receive feedback messages to send to the connected client.
 	let (feedback_tx, mut feedback_rx) = mpsc::channel::<FeedbackCommand>(10);
 
+	// DualSense audio, behind the MOONSHINE_DS_SINK test gate: chunks from the Pulse server.
+	let audio_rx = dualsense_audio::enabled().then(dualsense_audio::register);
+	let mut forwarder = Forwarder::default();
+	let mut audio_stats = AudioStats::default();
+
 	// Sequence number of feedback messages.
 	let mut sequence_number = 0u32;
 	let mut send_hdr_mode = false;
@@ -554,13 +607,65 @@ async fn run_control_loop(
 			sequence_number += 1;
 		}
 
+		// Forward every DualSense chunk the Pulse server made since the last pass.
+		if let Some(audio_rx) = &audio_rx {
+			let features = dualsense_audio::client_features()
+				.unwrap_or(dualsense_audio::FEATURE_HAPTICS_PCM | dualsense_audio::FEATURE_SPEAKER_PCM);
+			let owner = dualsense_audio::owner(dualsense_audio::CONTROLLER);
+			while let Ok(chunk) = audio_rx.try_recv() {
+				audio_stats.chunks += 1;
+				let peak = |samples: &[i16]| samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+				audio_stats.haptics_peak = audio_stats.haptics_peak.max(peak(&chunk.haptics));
+				audio_stats.speaker_peak = audio_stats.speaker_peak.max(peak(&chunk.speaker));
+				let packets = forwarder.packets(&chunk, Instant::now(), features, owner);
+				for payload in &packets {
+					match u16::from_le_bytes([payload[0], payload[1]]) {
+						0x5601 => audio_stats.haptics_packets += 1,
+						_ => audio_stats.speaker_packets += 1,
+					}
+				}
+				if let Some(peer_id) = connected_peer
+					&& !packets.is_empty()
+				{
+					let key = context.keys_rx.borrow().remote_input_key.clone();
+					for payload in packets {
+						send_unreliable_to_peer(&mut host, peer_id, &key, sequence_number, &payload);
+						sequence_number += 1;
+					}
+				} else if !packets.is_empty() {
+					audio_stats.no_peer += 1;
+				}
+			}
+			if audio_stats.since.elapsed() >= Duration::from_secs(5) {
+				if audio_stats.chunks > 0 {
+					tracing::info!(
+						chunks = audio_stats.chunks,
+						haptics_packets = audio_stats.haptics_packets,
+						speaker_packets = audio_stats.speaker_packets,
+						haptics_peak = audio_stats.haptics_peak,
+						speaker_peak = audio_stats.speaker_peak,
+						owner,
+						no_peer = audio_stats.no_peer,
+						"moonshine-ds: DualSense audio (last 5 s)."
+					);
+				}
+				audio_stats = AudioStats::default();
+			}
+		}
+
 		match host
-			.service(Duration::from_millis(10))
+			.service(Duration::from_millis(1))
 			.await
 			.map_err(|e| tracing::error!("Failure in enet host: {e}"))
 		{
 			Ok(Some(Event::Connect { peer_id, .. })) => {
 				connected_peer = Some(peer_id);
+				if audio_rx.is_some()
+					&& let Some(peer) = host.peer_mut(peer_id)
+				{
+					// Throttle the audio packets when the link is busy, without slowing them down again.
+					peer.configure_throttle(5000, 2, 0);
+				}
 			},
 			Ok(Some(Event::Disconnect { peer_id, .. })) => {
 				if connected_peer == Some(peer_id) {
@@ -672,6 +777,9 @@ async fn run_control_loop(
 	}
 
 	tracing::debug!("Control stream stopped.");
+	if audio_rx.is_some() {
+		dualsense_audio::unregister();
+	}
 
 	// Notify the client of graceful termination before closing the connection.
 	// NVST_DISCONN_SERVER_TERMINATED_CLOSED (0x80030023) is recognized by the

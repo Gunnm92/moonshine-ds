@@ -7,6 +7,7 @@ use crate::session::stream::video::VideoStreamConfig;
 
 pub mod audio;
 pub mod control;
+pub(crate) mod dualsense_audio;
 mod start;
 pub mod video;
 

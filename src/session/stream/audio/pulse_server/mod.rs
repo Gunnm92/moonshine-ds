@@ -15,6 +15,7 @@ use super::microphone::{MICROPHONE_RATE, Microphone};
 use super::record::RecordBuffer;
 use super::{AudioChannels, SINK_SAMPLE_RATE, SinkSpec, log};
 use crate::session::manager::SessionShutdownReason;
+use crate::session::stream::dualsense_audio::{self, DualSenseAudioChunk};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -33,7 +34,8 @@ pub(crate) const DEFAULT_CLOCK_RATE_HZ: u32 = 200;
 const SINK_NAME: &str = "moonshine";
 
 /// moonshine-ds, phase 0.4 (essai) : sortie « DualSense » annoncée aux jeux quand
-/// `MOONSHINE_DS_SINK` est défini. Ses flux sont journalisés et mis en sourdine.
+/// `MOONSHINE_DS_SINK` est défini. Ses flux vont à la manette (haptique et haut-parleur),
+/// pas à la sortie principale.
 const DS_SINK_NAME: &str =
 	"alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
 const DS_SINK_INDEX: u32 = 2;
@@ -132,6 +134,9 @@ const SOURCE_INDEX: u32 = 1;
 /// Pre-allocated zero-volume slice for muted streams (up to 8 channels).
 const ZERO_VOL: [f32; 8] = [0.0; 8];
 
+/// Unity gain for the DualSense tap (6 channels of 5.1).
+const UNITY_VOL: [f32; 8] = [1.0; 8];
+
 /// A buffer of interleaved f32 samples ready for Opus encoding.
 pub(crate) struct AudioFrame {
 	/// Interleaved f32 samples for the negotiated channel count.
@@ -156,6 +161,8 @@ struct PlaybackStream {
 	buffer: PlaybackBuffer,
 	volume: Vec<f32>,
 	muted: bool,
+	/// A stream to the DualSense sink: it goes to the controller tap, not the main sink.
+	dualsense: bool,
 	/// Bytes consumed by the audio clock since the last REQUEST was sent.
 	/// Grows on every successful drain. Zeroed atomically when a REQUEST is issued.
 	/// Mirrors `pa_memblockq::missing` (signed to allow temporary negative values
@@ -290,6 +297,8 @@ struct ServerState {
 	source_muted: bool,
 	/// Frames per clock tick, at the sink's and the microphone's rate.
 	tick_frames: usize,
+	/// A DualSense stream was opened since the last chunk went to the controller.
+	dualsense_restart: bool,
 }
 
 impl ServerState {
@@ -354,6 +363,8 @@ pub(crate) struct PulseServer {
 	microphone: Option<Microphone>,
 	/// One clock tick of microphone samples.
 	microphone_samples: Vec<f32>,
+	/// One clock tick of the DualSense streams, 6 channels (FL FR FC LFE RL RR), summed.
+	dualsense_tap: Vec<f32>,
 
 	epoch: time::Instant,
 }
@@ -484,8 +495,10 @@ impl PulseServer {
 				source_volume: 1.0,
 				source_muted: false,
 				tick_frames: (sink_spec.sample_rate / clock_rate_hz) as usize,
+				dualsense_restart: false,
 			},
 			microphone_samples: vec![0.0; (MICROPHONE_RATE / clock_rate_hz) as usize],
+			dualsense_tap: Vec::new(),
 			microphone,
 			epoch: time::Instant::now(),
 		};
@@ -756,6 +769,11 @@ impl PulseServer {
 		let num_frames = self.server_state.sink_spec.sample_rate / self.server_state.clock_rate_hz;
 		let encode_len = num_frames * self.server_state.sink_spec.channels as u32;
 
+		// The DualSense streams add up here, apart from the main frame.
+		self.dualsense_tap.clear();
+		self.dualsense_tap.resize(num_frames as usize * 6, 0.0);
+		let mut dualsense_drained = false;
+
 		let mut frame = match self.frame_recycle_rx.try_recv() {
 			Ok(mut frame) => {
 				frame.buf.resize(encode_len as usize, 0.0);
@@ -788,7 +806,11 @@ impl PulseServer {
 				if matches!(stream.state, StreamState::Playing | StreamState::Draining(_)) {
 					let buffer_len = stream.buffer.len_bytes();
 
-					let drained = if stream.muted {
+					let drained = if stream.dualsense {
+						stream
+							.buffer
+							.drain_and_mix(num_frames as usize, &mut self.dualsense_tap, &UNITY_VOL[..6])
+					} else if stream.muted {
 						stream.buffer.drain_and_mix(
 							num_frames as usize,
 							&mut frame.buf,
@@ -799,6 +821,7 @@ impl PulseServer {
 							.buffer
 							.drain_and_mix(num_frames as usize, &mut frame.buf, &stream.volume)
 					};
+					dualsense_drained |= drained && stream.dualsense;
 
 					if !drained {
 						// Buffer underrun: notify client and (re-)enter prebuffering.
@@ -867,6 +890,12 @@ impl PulseServer {
 					pulse::write_ack_message(&mut ClientWriter(&mut client.outgoing), drain_seq)?;
 				}
 			}
+		}
+
+		// One chunk per tick for the control loop; dropped there if it falls behind.
+		if dualsense_drained {
+			let restart = std::mem::take(&mut self.server_state.dualsense_restart);
+			dualsense_audio::try_send(DualSenseAudioChunk::from_surround51(&self.dualsense_tap, restart));
 		}
 
 		self.record_tick()?;

@@ -22,6 +22,8 @@ pub(crate) struct PlaybackBuffer {
 	sink_spec: SinkSpec,
 	buffer: Buffer,
 	convert: RateConvert,
+	/// Sink slot of each stream channel, when the stream is routed by position rather than remixed.
+	routes: Option<Vec<Option<usize>>>,
 }
 
 enum RateConvert {
@@ -45,6 +47,32 @@ impl PlaybackBuffer {
 		stream_map: pulse::ChannelMap,
 		sink_spec: SinkSpec,
 		clock_rate: u32,
+	) -> Result<Self, String> {
+		Self::with_routes(stream_spec, stream_map, sink_spec, clock_rate, None)
+	}
+
+	/// Creates a buffer that puts each stream channel in the sink channel with the same position
+	/// (FL, FR, RL, RR, ...), instead of remixing. Channels without a position in the sink are dropped.
+	pub fn new_positional(
+		stream_spec: pulse::SampleSpec,
+		stream_map: pulse::ChannelMap,
+		sink_spec: SinkSpec,
+		clock_rate: u32,
+	) -> Result<Self, String> {
+		let routes = stream_map
+			.into_iter()
+			.take(stream_spec.channels as usize)
+			.map(|pos| sink_slot(&pos).filter(|&slot| slot < sink_spec.channels as usize))
+			.collect();
+		Self::with_routes(stream_spec, stream_map, sink_spec, clock_rate, Some(routes))
+	}
+
+	fn with_routes(
+		stream_spec: pulse::SampleSpec,
+		stream_map: pulse::ChannelMap,
+		sink_spec: SinkSpec,
+		clock_rate: u32,
+		routes: Option<Vec<Option<usize>>>,
 	) -> Result<Self, String> {
 		let convert = if stream_spec.sample_rate == sink_spec.sample_rate {
 			RateConvert::Passthrough
@@ -72,6 +100,7 @@ impl PlaybackBuffer {
 			sink_spec,
 			buffer: Buffer::new(stream_spec, stream_map),
 			convert,
+			routes,
 		})
 	}
 
@@ -117,7 +146,7 @@ impl PlaybackBuffer {
 				}
 
 				for out_frame in output.chunks_exact_mut(sink_channels as usize).take(num_frames) {
-					let frame = self.buffer.read_frame_and_remix(sink_channels);
+					let frame = read_output_frame(&mut self.buffer, self.routes.as_deref(), sink_channels);
 					for (ch, (out, sample)) in out_frame.iter_mut().zip(frame).enumerate() {
 						*out += sample * vol[ch % vol.len()];
 					}
@@ -152,7 +181,7 @@ impl PlaybackBuffer {
 						.unwrap();
 
 				for frame_idx in 0..num_frames_required {
-					let frame = self.buffer.read_frame_and_remix(sink_channels);
+					let frame = read_output_frame(&mut self.buffer, self.routes.as_deref(), sink_channels);
 					for (ch, sample) in frame.into_iter().enumerate() {
 						input.write_sample(ch, frame_idx, &sample);
 					}
@@ -179,6 +208,33 @@ impl PlaybackBuffer {
 		if let RateConvert::Resample { resampler, .. } = &mut self.convert {
 			resampler.reset();
 		}
+	}
+}
+
+/// The next frame in the sink's layout: routed by position when the buffer has routes, remixed otherwise.
+fn read_output_frame(
+	buffer: &mut Buffer,
+	routes: Option<&[Option<usize>]>,
+	sink_channels: AudioChannels,
+) -> ArrayVec<f32, { MAX_CHANNELS as usize }> {
+	match routes {
+		Some(routes) => buffer.read_frame_routed(sink_channels, routes),
+		None => buffer.read_frame_and_remix(sink_channels),
+	}
+}
+
+/// Index of a position in the sink layouts of `AudioChannels` (FL FR FC LFE RL RR SL SR).
+fn sink_slot(pos: &ChannelPosition) -> Option<usize> {
+	match pos {
+		ChannelPosition::FrontLeft => Some(0),
+		ChannelPosition::FrontRight => Some(1),
+		ChannelPosition::FrontCenter => Some(2),
+		ChannelPosition::Lfe => Some(3),
+		ChannelPosition::RearLeft => Some(4),
+		ChannelPosition::RearRight => Some(5),
+		ChannelPosition::SideLeft => Some(6),
+		ChannelPosition::SideRight => Some(7),
+		_ => None,
 	}
 }
 
@@ -238,6 +294,26 @@ impl Buffer {
 			}
 		}
 		frame
+	}
+
+	/// Reads one frame and puts each stream channel in its routed sink slot; unrouted channels
+	/// are dropped and empty slots stay silent.
+	fn read_frame_routed(
+		&mut self,
+		sink_channels: AudioChannels,
+		routes: &[Option<usize>],
+	) -> ArrayVec<f32, { MAX_CHANNELS as usize }> {
+		let frame = self.read_frame();
+		let mut out = ArrayVec::new();
+		for _ in 0..sink_channels as usize {
+			out.push(0.0);
+		}
+		for (sample, route) in frame.iter().zip(routes) {
+			if let Some(slot) = route {
+				out[*slot] = *sample;
+			}
+		}
+		out
 	}
 
 	fn read_frame_and_remix(&mut self, sink_channels: AudioChannels) -> ArrayVec<f32, { MAX_CHANNELS as usize }> {
@@ -523,6 +599,15 @@ mod tests {
 		assert!(snr > 60.0, "passthrough SNR too low: {snr:.1} dB");
 	}
 
+	fn quad_map() -> pulse::ChannelMap {
+		pulse::ChannelMap::new([
+			ChannelPosition::FrontLeft,
+			ChannelPosition::FrontRight,
+			ChannelPosition::RearLeft,
+			ChannelPosition::RearRight,
+		])
+	}
+
 	fn surround51_map() -> pulse::ChannelMap {
 		AudioChannels::Surround51.map()
 	}
@@ -700,5 +785,46 @@ mod tests {
 		);
 		let snr = snr_db(&out[9600 * 2..], 1000.0, 48000.0);
 		assert!(snr > 60.0, "downsampled SNR too low: {snr:.1} dB");
+	}
+	/// A 4.0 stream (FL FR RL RR, as the DualSense sink announces it) must land on the 5.1
+	/// positions FL, FR, RL, RR with unit gain and no cross-mixing.
+	#[test]
+	fn quad_stream_lands_on_surround51_positions() {
+		let mut buf = PlaybackBuffer::new_positional(
+			f32_stream(4, 48000),
+			quad_map(),
+			SinkSpec::new(AudioChannels::Surround51),
+			DEFAULT_CLOCK_RATE_HZ,
+		)
+		.unwrap();
+		write_f32(&mut buf, 240, |_| vec![0.1, 0.2, 0.3, 0.4]);
+
+		let mut out = vec![0.0f32; 240 * 6];
+		assert!(buf.drain_and_mix(240, &mut out, &[1.0; 6]));
+		let frame = &out[..6];
+		let expected = [0.1, 0.2, 0.0, 0.0, 0.3, 0.4];
+		for (ch, (got, want)) in frame.iter().zip(expected).enumerate() {
+			assert!(
+				(got - want).abs() < 1e-6,
+				"channel {ch}: got {got}, want {want} (frame {frame:?})"
+			);
+		}
+	}
+
+	/// A stereo stream on the DualSense sink fills FL and FR only; the actuators stay silent.
+	#[test]
+	fn stereo_stream_on_dualsense_routes_to_speaker_only() {
+		let mut buf = PlaybackBuffer::new_positional(
+			f32_stream(2, 48000),
+			pulse::ChannelMap::stereo(),
+			SinkSpec::new(AudioChannels::Surround51),
+			DEFAULT_CLOCK_RATE_HZ,
+		)
+		.unwrap();
+		write_f32(&mut buf, 240, |_| vec![0.5, -0.5]);
+
+		let mut out = vec![0.0f32; 240 * 6];
+		assert!(buf.drain_and_mix(240, &mut out, &[1.0; 6]));
+		assert_eq!(&out[..6], &[0.5, -0.5, 0.0, 0.0, 0.0, 0.0]);
 	}
 }

@@ -10,7 +10,7 @@ use crate::session::stream::audio::pulse_server::{
 	SOURCE_NAME, ServerState, StreamState, microphone_spec, pop_missing,
 };
 use crate::session::stream::audio::record::RecordBuffer;
-use crate::session::stream::audio::{AudioChannels, log};
+use crate::session::stream::audio::{AudioChannels, SinkSpec, log};
 
 pub(super) fn handle_command(
 	client: &mut Client,
@@ -292,21 +292,34 @@ pub(super) fn handle_command(
 				.cvolume
 				.unwrap_or_else(|| pulse::ChannelVolume::norm(stream_spec.channels));
 			let volume = cvolume_to_linear(&cvolume, server.sink_spec.channels);
-			let muted = params.flags.start_muted == Some(true) || to_dualsense;
+			let muted = params.flags.start_muted == Some(true);
 
-			let buffer =
-				match PlaybackBuffer::new(stream_spec, stream_channel_map, server.sink_spec, server.clock_rate_hz) {
-					Ok(buffer) => buffer,
-					Err(err) => {
-						tracing::warn!("rejecting playback stream: {err}");
-						pulse::write_error(
-							&mut ClientWriter(&mut client.outgoing),
-							seq,
-							&pulse::PulseError::NotSupported,
-						)?;
-						return Ok(());
-					},
-				};
+			// The DualSense streams keep their channel positions on the 5.1 tap (FL FR RL RR).
+			let buffer = if to_dualsense {
+				PlaybackBuffer::new_positional(
+					stream_spec,
+					stream_channel_map.clone(),
+					SinkSpec::new(AudioChannels::Surround51),
+					server.clock_rate_hz,
+				)
+			} else {
+				PlaybackBuffer::new(stream_spec, stream_channel_map, server.sink_spec, server.clock_rate_hz)
+			};
+			let buffer = match buffer {
+				Ok(buffer) => buffer,
+				Err(err) => {
+					tracing::warn!("rejecting playback stream: {err}");
+					pulse::write_error(
+						&mut ClientWriter(&mut client.outgoing),
+						seq,
+						&pulse::PulseError::NotSupported,
+					)?;
+					return Ok(());
+				},
+			};
+			if to_dualsense {
+				server.dualsense_restart = true;
+			}
 			let mut stream = PlaybackStream {
 				stream_index: server.next_stream_index,
 				state: StreamState::Prebuffering(buffer_attr.pre_buffering as u64),
@@ -314,6 +327,7 @@ pub(super) fn handle_command(
 				buffer,
 				volume,
 				muted,
+				dualsense: to_dualsense,
 				// Mirrors pa_memblockq_set_tlength: seed missing = tlength so the first
 				// pop_missing() immediately issues the initial REQUEST for a full buffer-fill.
 				missing: target_length as i64,

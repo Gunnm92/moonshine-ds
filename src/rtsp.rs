@@ -437,6 +437,10 @@ impl RtspServer {
 			if full_range { "full" } else { "limited" }
 		);
 
+		// Session flags: haptics PCM (0x04) and controller speaker PCM (0x08) support.
+		let client_features: Option<u32> = get_optional_sdp_attribute(&sdp_session, "x-ml-general.featureFlags");
+		crate::session::stream::dualsense_audio::set_client_features(client_features);
+
 		// Parse the client's encryption flags from the ANNOUNCE SDP.
 		let client_encryption_flags: u8 =
 			get_optional_sdp_attribute(&sdp_session, "x-ss-general.encryptionEnabled").unwrap_or(0);

@@ -334,5 +334,17 @@ propriétés.
   `device.product.name`, `device.profile.description`, `sysfs.path`.
   God of War envoie aussi des rapports de sortie avec vibrations à 0
   (haptiques par l'audio).
-- [ ] Phase 3 : lire le PCM de la sortie DualSense (canaux 3-4 → `0x5601`,
-  1-2 → `0x5602`) et l'envoyer au client.
+- [x] Phase 3 (01/12, 20 h) : sortie DualSense lue (routage par position
+  4.0 → 5.1, car `PlaybackBuffer` décalait RL/RR sur FC/LFE), canaux 3-4 →
+  `0x5601` (blocs de 48 trames), 1-2 → `0x5602` (240 trames, génération,
+  position, propriétaire), canal ENet 8 non fiable, throttle (5000, 2, 0),
+  boucle de contrôle à 1 ms, silences non envoyés, liaison `0x55000009`
+  (propriétaire), `x-ml-general.featureFlags` lu. Relevé toutes les 5 s
+  (« DualSense audio (last 5 s) »). **Validé en direct** avec moonlight-qt
+  `ds5-low-latency` : haptiques HD ressenties dans God of War et RIDE 6
+  (RIDE 6 : jusqu'à ~4 900 paquets / 5 s, crête ~30 000). Un arrêt des
+  haptiques constaté une fois dans RIDE 6, non reproduit.
+- [ ] Mesurer la latence (`tests/latency/measure.py` de ds5-usbip) contre
+  sunshine-ds (~29 ms) ; haut-parleur à vérifier (FC 27).
+- [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
+  normal (créée quand `dualsense = "usbip"`), une par manette.
