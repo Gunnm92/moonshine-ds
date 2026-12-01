@@ -1,0 +1,12 @@
+[package]
+name = "ds5-usbip"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "ds5_usbip"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2.186"

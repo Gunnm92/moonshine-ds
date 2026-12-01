@@ -1126,6 +1126,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds5-usbip"
+version = "0.20.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
