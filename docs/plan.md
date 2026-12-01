@@ -167,7 +167,69 @@ Releases de moonshine-ds (binaire + paquet) ; récupération par SteamBox comme
 `prebuilt-fetch` aujourd'hui. Proposer en amont ce qui est générique (manette
 dont le son passe dans la session, hooks de manettes externes).
 
+## Compte rendu de la phase 0
+
+### 0.1 Compilation (01/12) — faite
+
+Conteneur jetable `archlinux:latest` (volumes Docker `moonshine-cargo` et
+`moonshine-target`, `CARGO_BUILD_JOBS=8`, mémoire limitée à 24 Go). Paquets :
+`base-devel clang cmake jq libc++ rust pkgconf libevdev libxkbcommon mesa opus
+wayland vulkan-headers vulkan-icd-loader shaderc git` (sans `base-devel`,
+`inputtino-sys` échoue : pas de `make`). Binaire et couche WSI
+(`dist/install-wsi.sh`, `DESTDIR`) copiés dans `target-out/` (non suivi).
+
+### 0.2 Moonshine dans un conteneur (01/12) — fait
+
+Image SteamBox (`10.1.1.1:5003/steambox:latest`), point d'entrée remplacé par
+`test-local/run-test.sh` (non suivi), home d'essai
+`/mnt/cache/appdata/moonshine-test`. Tout ce dont Moonshine a besoin est déjà
+dans l'image (bwrap, gamescope, Xwayland, systemd, glibc 2.44, opus…).
+
+Options Docker nécessaires : `--network host --runtime nvidia`
+(`NVIDIA_DRIVER_CAPABILITIES=all`), `--cap-add SYS_ADMIN SYS_NICE NET_ADMIN`,
+`seccomp=unconfined apparmor=unconfined label=disable`, **`systempaths=unconfined`**,
+`--device /dev/uhid /dev/uinput /dev/fuse`, `/dev/input` monté.
+
+Pièges trouvés :
+
+- **bwrap « Can't mount proc on /proc »** même avec `systempaths=unconfined` :
+  le runtime nvidia monte un fichier sur `/proc/driver/nvidia/params`, `/proc`
+  n'est plus « entièrement visible » et le noyau refuse le `/proc` d'un
+  espace de noms utilisateur. **Correctif** : monter un second `/proc` intact
+  en root au démarrage (`mount -t proc proc /run/fullproc`).
+- `/dev/uhid` en `root:root 600` : `chgrp input` + `chmod 660` et règles
+  `60-moonshine.rules`, `72-moonshine-isolation.rules` ; `systemd-udevd` lancé
+  dans le conteneur (Moonshine suit les événements udev).
+- **Pas de CUSE sur Unraid** (ni `/dev/cuse`, ni `cuse.ko`) : le proxy uinput
+  ne démarre pas, donc Steam Input ne peut pas créer ses manettes virtuelles
+  dans le bac à sable (avertissement seulement). Sans effet pour les jeux qui
+  lisent la DualSense directement (Steam Input coupé) ; sinon, compiler
+  `cuse.ko` pour le noyau Unraid.
+- Pas de D-Bus système (logind) : pas d'inhibition de veille, sans effet.
+
+Diagnostics (`moonshine healthcheck`) : RTX 3090, pilote 620.292, Vulkan 1.4 ;
+codecs H.264, HEVC, HEVC 10 bits, 4:4:4 (**pas d'AV1** sur cette carte) ;
+DMA-BUF, WSI, Xwayland, bac à sable : OK.
+
+### 0.5 `tokio-enet` (01/12) — fait
+
+`tokio-enet` 0.1.1 reprend le *packet throttle* d'ENet C : les paquets non
+fiables sont jetés quand `packet_throttle_counter > packet_throttle`. Modes :
+`ReliableSequenced`, `UnreliableSequenced`, `Unsequenced`,
+`UnreliableFragment`. L'équivalent de `0005` existe :
+`host.peer_mut(id).configure_throttle(5000, 2, 0)` à la connexion.
+
+### 0.4 Chemin du son — piste retenue pour l'essai
+
+D'après ds5-usbip (`docs/plan.md`, 22/11) : GE-Proton relie une sortie son à
+la manette par `device.bus`, `device.vendor.id`, `device.product.id` côté
+Pulse/PipeWire, **à condition que la manette HID ait un vrai parent USB**
+(ContainerId). Essai 4b donc : DualSense USB/IP pour le HID + sortie
+« DualSense » 4 canaux dans le serveur Pulse de Moonshine avec ces
+propriétés.
+
 ## État
 
 - [x] Fork créé (01/12) : `Gunnm92/moonshine-ds`, `upstream` = hgaiser/moonshine.
-- [ ] Phase 0
+- [ ] Phase 0 : 0.1, 0.2, 0.5 faits ; restent 0.3 (DualSense uhid en jeu),
+  0.4 (chemin du son), 0.6 (latence d'image).
