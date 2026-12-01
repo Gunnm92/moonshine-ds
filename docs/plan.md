@@ -230,6 +230,19 @@ Diagnostics (`moonshine healthcheck`) : RTX 3090, pilote 620.292, Vulkan 1.4 ;
 codecs H.264, HEVC, HEVC 10 bits, 4:4:4 (**pas d'AV1** sur cette carte) ;
 DMA-BUF, WSI, Xwayland, bac à sable : OK.
 
+### 0.3 DualSense uhid en jeu (01/12) — fait
+
+Ressenti utilisateur : « tout fonctionne » (gâchettes, LED, vibrations,
+gyroscope, pavé tactile). Les « haptiques » de Moonshine sont la vibration
+d'inputtino (`GamepadEnableHaptics` = vibration classique), pas les
+haptiques HD par la carte son : celles-ci restent l'objet des phases 1-3.
+
+### 0.6 Latence d'image (01/12) — ressenti
+
+Plus fluide que SteamBox (sunshine-ds), y compris le ressenti des vibrations.
+Pas de mesure chiffrée ; à refaire avec `tests/latency` si besoin d'un
+chiffre.
+
 ### 0.5 `tokio-enet` (01/12) — fait
 
 `tokio-enet` 0.1.1 reprend le *packet throttle* d'ENet C : les paquets non
@@ -251,5 +264,4 @@ propriétés.
 
 - [x] Fork créé (01/12) : `Gunnm92/moonshine-ds`, `upstream` = hgaiser/moonshine.
 - [x] Correctif `device_helper` : enfants par `ppid` sans `CONFIG_PROC_CHILDREN`.
-- [ ] Phase 0 : 0.1, 0.2, 0.5 faits ; restent 0.3 (DualSense uhid en jeu),
-  0.4 (chemin du son), 0.6 (latence d'image).
+- [ ] Phase 0 : 0.1, 0.2, 0.3, 0.5, 0.6 faits ; reste 0.4 (chemin du son).
