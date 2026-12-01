@@ -206,6 +206,25 @@ Pièges trouvés :
   lisent la DualSense directement (Steam Input coupé) ; sinon, compiler
   `cuse.ko` pour le noyau Unraid.
 - Pas de D-Bus système (logind) : pas d'inhibition de veille, sans effet.
+- **`/dev/shm` de 64 Mo** (défaut Docker) : le processus GPU de Steam (CEF)
+  échoue (`AllocateRingBuffer() failed`), Big Picture n'affiche rien, Moonlight
+  dit « aucune vidéo ». Correctif : `--ipc host --shm-size 2g` comme SteamBox.
+- **Nœuds `/dev/input` de l'hôte en GID 71** (groupe input d'Unraid, sans nom
+  dans l'image) : `arcade` doit rejoindre ce groupe (comme `init-system` de
+  SteamBox).
+- **Noyau Unraid sans `CONFIG_PROC_CHILDREN`** : pas de
+  `/proc/<pid>/task/<tid>/children`. Le helper de Moonshine ne trouvait pas
+  l'espace de noms de montage imbriqué de Steam (steamrt3) : la manette n'y
+  était qu'un fichier vide (`ENOTTY` à l'ouverture). **Correctif moonshine-ds**
+  (`device_helper.rs`) : sans `children`, chercher les enfants par le `ppid` de
+  `/proc/<pid>/stat`. Générique, à proposer en amont.
+- **Cgroup « devices » de Docker** : sans règles, `EPERM` à l'ouverture de
+  `hidraw`/`event`. Règles de SteamBox : `c 13:* rmw` (input), `c 226:* rmw`
+  (DRI), `c 242:* rmw` (hidraw, majeur dynamique), `c 116:* rmw` (ALSA).
+
+Commande complète : `test-local/start-container.sh` (non suivi).
+**01/12, 18 h : Steam Big Picture streamé depuis le conteneur, DualSense
+détectée.**
 
 Diagnostics (`moonshine healthcheck`) : RTX 3090, pilote 620.292, Vulkan 1.4 ;
 codecs H.264, HEVC, HEVC 10 bits, 4:4:4 (**pas d'AV1** sur cette carte) ;
@@ -231,5 +250,6 @@ propriétés.
 ## État
 
 - [x] Fork créé (01/12) : `Gunnm92/moonshine-ds`, `upstream` = hgaiser/moonshine.
+- [x] Correctif `device_helper` : enfants par `ppid` sans `CONFIG_PROC_CHILDREN`.
 - [ ] Phase 0 : 0.1, 0.2, 0.5 faits ; restent 0.3 (DualSense uhid en jeu),
   0.4 (chemin du son), 0.6 (latence d'image).
