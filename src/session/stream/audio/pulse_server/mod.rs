@@ -32,6 +32,47 @@ pub(crate) const DEFAULT_CLOCK_RATE_HZ: u32 = 200;
 
 const SINK_NAME: &str = "moonshine";
 
+/// moonshine-ds, phase 0.4 (essai) : sortie « DualSense » annoncée aux jeux quand
+/// `MOONSHINE_DS_SINK` est défini. Ses flux sont journalisés et mis en sourdine.
+const DS_SINK_NAME: &str = "alsa_output.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.analog-surround-40";
+const DS_SINK_INDEX: u32 = 2;
+
+/// The test DualSense sink, with the properties of the controller's USB sound card.
+fn dualsense_sink(format: &pulse::FormatInfo) -> pulse::SinkInfo {
+	let mut sink = pulse::SinkInfo::new_dummy(DS_SINK_INDEX);
+	sink.name = std::ffi::CString::new(DS_SINK_NAME).unwrap();
+	sink.description = Some(std::ffi::CString::new("DualSense Wireless Controller Analog Surround 4.0").unwrap());
+	sink.sample_spec = pulse::SampleSpec {
+		format: pulse::SampleFormat::S16Le,
+		channels: 4,
+		sample_rate: SINK_SAMPLE_RATE,
+	};
+	sink.channel_map = pulse::ChannelMap::new([
+		pulse::ChannelPosition::FrontLeft,
+		pulse::ChannelPosition::FrontRight,
+		pulse::ChannelPosition::RearLeft,
+		pulse::ChannelPosition::RearRight,
+	]);
+	sink.base_volume = pulse::Volume::NORM;
+	sink.cvolume = pulse::ChannelVolume::norm(4);
+	sink.formats[0] = format.clone();
+	let props = &mut sink.props;
+	props.set(pulse::Prop::DeviceBus, c"usb");
+	props.set(pulse::Prop::DeviceVendorId, c"054c");
+	props.set(pulse::Prop::DeviceProductId, c"0ce6");
+	props.set(pulse::Prop::DeviceSerial, c"Sony_Interactive_Entertainment_DualSense_Wireless_Controller");
+	props.set(pulse::Prop::DeviceBusPath, c"platform-vhci_hcd.0-usb-0:1:1.0");
+	props.set(pulse::Prop::DeviceClass, c"sound");
+	props.set(pulse::Prop::DeviceFormFactor, c"headset");
+	props.set(pulse::Prop::DeviceString, c"surround40");
+	props.set(pulse::Prop::DeviceApi, c"alsa");
+	props.set(pulse::Prop::DeviceIconName, c"audio-headset-usb");
+	props.set_bytes(c"device.description", c"DualSense Wireless Controller".to_bytes_with_nul());
+	props.set_bytes(c"device.vendor.name", c"Sony Interactive Entertainment".to_bytes_with_nul());
+	props.set_bytes(c"device.product.name", c"DualSense Wireless Controller".to_bytes_with_nul());
+	sink
+}
+
 /// The source that plays the client's microphone.
 const SOURCE_NAME: &str = "moonshine-microphone";
 
@@ -376,7 +417,12 @@ impl PulseServer {
 			server_state: ServerState {
 				server_info,
 				clock_rate_hz,
-				sinks: vec![dummy_sink],
+				sinks: if std::env::var_os("MOONSHINE_DS_SINK").is_some() {
+					tracing::info!("moonshine-ds: test DualSense sink announced ({DS_SINK_NAME}).");
+					vec![dummy_sink, dualsense_sink(&default_format_info)]
+				} else {
+					vec![dummy_sink]
+				},
 				default_format_info,
 				next_playback_channel_index: 0,
 				next_stream_index: 0,

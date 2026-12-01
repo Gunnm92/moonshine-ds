@@ -251,6 +251,34 @@ fiables sont jetés quand `packet_throttle_counter > packet_throttle`. Modes :
 `UnreliableFragment`. L'équivalent de `0005` existe :
 `host.peer_mut(id).configure_throttle(5000, 2, 0)` à la connexion.
 
+### 0.4 Chemin du son — essai du 01/12 (partiel)
+
+Code d'essai (`pulse_server`, activé par `MOONSHINE_DS_SINK=1`) : seconde
+sortie `alsa_output.usb-Sony_…DualSense…analog-surround-40` (index 2,
+4 canaux, `device.bus=usb`, `device.vendor.id=054c`,
+`device.product.id=0ce6`, `device.serial`, `device.bus_path`…), dont les flux
+sont journalisés et mis en sourdine. Appli de test « Steam DS »
+(`host_gamepads = true`). DualSense USB/IP : prototype ds5-usbip `fb94a00`
+(`ds5-usbip-proto --mirror /dev/hidraw<uhid>` + `ds5-usbip-attach`).
+
+Résultats :
+
+- Wine (proton-cachyos 11) **voit la sortie DualSense** : son sondage
+  (`media.name = "format test stream"`, `fix_channels`) l'ouvre comme les
+  autres sorties.
+- **Avec deux DualSense** (uhid de Moonshine + USB/IP), God of War ne détecte
+  plus aucune manette et n'envoie rien à la manette USB/IP (seule l'uhid :
+  détectée, 18:02-18:10). Même constat que ds5-usbip sur SteamBox : une
+  seule DualSense, l'USB/IP, doit être visible.
+- Le miroir du prototype perd la manette uhid quand Moonlight la recrée
+  (nouvelle session) et ne la retrouve pas (il cherche le nom de Sunshine).
+
+Conclusion : le test décisif (le jeu ouvre-t-il un flux 4 canaux vers la
+sortie DualSense de Moonshine ?) demande une **seule** DualSense, USB/IP,
+alimentée par les entrées Moonlight : c'est la phase 2 (Moonshine crée la
+manette USB/IP au lieu d'uhid). On l'y refait ; sinon, repli sur la carte
+ALSA de la manette USB/IP (4a).
+
 ### 0.4 Chemin du son — piste retenue pour l'essai
 
 D'après ds5-usbip (`docs/plan.md`, 22/11) : GE-Proton relie une sortie son à
@@ -264,4 +292,7 @@ propriétés.
 
 - [x] Fork créé (01/12) : `Gunnm92/moonshine-ds`, `upstream` = hgaiser/moonshine.
 - [x] Correctif `device_helper` : enfants par `ppid` sans `CONFIG_PROC_CHILDREN`.
-- [ ] Phase 0 : 0.1, 0.2, 0.3, 0.5, 0.6 faits ; reste 0.4 (chemin du son).
+- [x] Phase 0 (01/12) : 0.1, 0.2, 0.3, 0.5, 0.6 faits ; 0.4 partiel (Wine
+  voit la sortie DualSense ; test du flux 4 canaux reporté en phase 2, il
+  faut une seule DualSense USB/IP).
+- [ ] Phase 1 : interface C de ds5-usbip + crate Rust.
