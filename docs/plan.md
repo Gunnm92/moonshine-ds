@@ -404,6 +404,18 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    désormais le majeur ; **le modèle Unraid de SteamBox doit passer à
    `c 240:* rmw`** (à revérifier après chaque redémarrage :
    `grep hidraw /proc/devices`).
+   **Latence avec l'horloge 1 kHz (02/12, 0 h 25)** : 60/60, **médiane
+   19,3 ms**, 16,7-21,8, écart-type 1,0 ms (contre 21,2 / 15,3-26,1 / 3,3 avec
+   les blocs de 5 ms).
+   **Client `ds5-low-latency` bloqué après la sortie d'un jeu** (02/12) : carte
+   du dongle restée ouverte en `XRUN`, fil de rendu arrêté (« DualSense
+   waveform output failed; reconnect the controller to retry ») ; rallumer la
+   manette ne suffit pas (carte fermée, pas de nouvelle liaison), il faut
+   relancer la session Moonlight. À corriger dans le fork moonlight-qt :
+   rouvrir la carte après un échec au lieu d'abandonner. À vérifier : arrive-t-il
+   aussi avec sunshine-ds ?
+   Petits bips entendus en jeu (God of War) : à comparer avec sunshine-ds au
+   déploiement sur SteamBox (phase 5).
    Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
    de 5 ms).
 3. Sortie DualSense normale (créée avec `dualsense = "usbip"`, une par
