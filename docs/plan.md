@@ -402,7 +402,7 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    wsquashfs-launcher passe en XInput (« /dev/hidraw5 illisible »), le jeu se
    rabat sur la vibration classique. `test-local/start-container.sh` lit
    désormais le majeur ; **le modèle Unraid de SteamBox doit passer à
-   `c 240:* rmw`** (à revérifier après chaque redémarrage :
+   `c 240:* rmw`** (fait par l'utilisateur le 02/12 ; à revérifier après chaque redémarrage :
    `grep hidraw /proc/devices`).
    **Latence avec l'horloge 1 kHz (02/12, 0 h 25)** : 60/60, **médiane
    19,3 ms**, 16,7-21,8, écart-type 1,0 ms (contre 21,2 / 15,3-26,1 / 3,3 avec
