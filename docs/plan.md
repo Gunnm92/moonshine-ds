@@ -312,4 +312,11 @@ propriétés.
 - [x] Phase 0 (01/12) : 0.1, 0.2, 0.3, 0.5, 0.6 faits ; 0.4 partiel (Wine
   voit la sortie DualSense ; test du flux 4 canaux reporté en phase 2, il
   faut une seule DualSense USB/IP).
-- [ ] Phase 1 : portage de ds5-usbip en Rust (crate `ds5-usbip`).
+- [x] Phase 1 (01/12) : crate `ds5-usbip` (protocole, session, modèle,
+  vhci, `LocalAttachment`, outil `ds5-usbip-local`), 58 tests. **Validée en
+  direct** dans le conteneur d'essai : USB `054c:0ce6`, `hidraw` et carte son
+  apparaissent, PCM 4 canaux reçu **identique bit pour bit** à ce qui est
+  joué (`aplay`, après 20 ms de silence de démarrage), cadence temps réel
+  (2,1 s pour 2 s), détachement propre à l'arrêt.
+- [ ] Phase 2 : DualSense USB/IP dans Moonshine (à la place d'uhid), puis
+  refaire l'essai 0.4 (flux 4 canaux vers la sortie DualSense).
