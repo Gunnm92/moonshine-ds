@@ -32,7 +32,10 @@ const MAX_CONTROLLERS: usize = 16;
 const MAX_PACKET_FRAMES: usize = 240;
 /// One haptics packet carries 1 ms of audio at 48 kHz.
 const HAPTICS_FRAMES_PER_PACKET: usize = 48;
-const SPEAKER_FRAMES_PER_PACKET: usize = MAX_PACKET_FRAMES;
+/// 120 frames (2.5 ms): a 0x5602 packet of 240 frames is 1020 bytes once encrypted, above what
+/// tokio-enet sends unfragmented on an unreliable channel (888 bytes with the default MTU). The
+/// client accepts 1..=240 frames per packet.
+const SPEAKER_FRAMES_PER_PACKET: usize = 120;
 const HAPTICS_HEADER_LEN: usize = 12;
 const SPEAKER_HEADER_LEN: usize = 32;
 /// Silence this long means the speaker stream restarts with a new generation.
@@ -473,11 +476,14 @@ mod tests {
 	}
 
 	#[test]
-	fn one_tick_makes_five_haptics_packets_and_one_speaker_packet() {
+	fn one_tick_makes_five_haptics_packets_and_two_speaker_packets() {
 		let mut forwarder = Forwarder::default();
 		let packets = forwarder.packets(&chunk(240, 100, 100, true), Instant::now(), BOTH, Some(7));
 		let types: Vec<u16> = packets.iter().map(|p| packet_type(p)).collect();
-		assert_eq!(types, [0x5601, 0x5601, 0x5601, 0x5601, 0x5601, 0x5602]);
+		assert_eq!(types, [0x5601, 0x5601, 0x5601, 0x5601, 0x5601, 0x5602, 0x5602]);
+		// Small enough for an unfragmented unreliable ENet packet (888 bytes), with the encryption
+		// overhead (~24 bytes).
+		assert!(packets.iter().all(|p| p.len() + 32 <= 888));
 	}
 
 	#[test]
@@ -491,8 +497,9 @@ mod tests {
 		);
 
 		let packets = forwarder.packets(&chunk(240, 100, 0, false), now, BOTH, Some(7));
-		assert_eq!(packets.len(), 1);
+		assert_eq!(packets.len(), 2);
 		assert_eq!(packet_type(&packets[0]), 0x5602);
+		assert_eq!(u64_at(&packets[1][4..], 12), 360, "second packet of the tick");
 		let body = &packets[0][4..];
 		assert_eq!(u32_at(body, 4), 1, "generation");
 		assert_eq!(u64_at(body, 12), 240, "position after the silent tick");
@@ -512,8 +519,8 @@ mod tests {
 		let speaker = packets.last().unwrap();
 		let body = &speaker[4..];
 		assert_eq!(u16::from_le_bytes([body[22], body[23]]), 0);
-		assert_eq!(u64_at(body, 12), 240, "position after the first 240-frame tick");
-		assert_eq!(u32_at(body, 8), 1, "second speaker packet sequence");
+		assert_eq!(u64_at(body, 12), 360, "position of the last packet of the second tick");
+		assert_eq!(u32_at(body, 8), 3, "fourth speaker packet sequence");
 	}
 
 	#[test]
@@ -532,7 +539,7 @@ mod tests {
 		let long_gap = short_gap + Duration::from_millis(600);
 		let third = forwarder.packets(&chunk(240, 100, 0, false), long_gap, BOTH, Some(7));
 		assert_eq!(generation(&third), 2);
-		assert_eq!(u64_at(&third.last().unwrap()[4..], 12), 0);
+		assert_eq!(u64_at(&third[0][4..], 12), 0);
 
 		let restart = long_gap + Duration::from_millis(10);
 		let fourth = forwarder.packets(&chunk(240, 100, 0, true), restart, BOTH, Some(7));
@@ -547,7 +554,7 @@ mod tests {
 		assert!(unbound.is_empty());
 
 		let bound = forwarder.packets(&chunk(240, 100, 0, false), now, FEATURE_SPEAKER_PCM, Some(7));
-		assert_eq!(bound.len(), 1);
+		assert_eq!(bound.len(), 2);
 		let body = &bound[0][4..];
 		assert_eq!(u64_at(body, 12), 240, "position counts the unbound tick");
 		assert_eq!(u16::from_le_bytes([body[22], body[23]]), 1, "first sent packet");
@@ -560,7 +567,7 @@ mod tests {
 		let speaker_only = forwarder.packets(&chunk(240, 100, 100, true), now, FEATURE_SPEAKER_PCM, Some(7));
 		assert_eq!(
 			speaker_only.iter().map(|p| packet_type(p)).collect::<Vec<_>>(),
-			[0x5602]
+			[0x5602, 0x5602]
 		);
 
 		let haptics_only = forwarder.packets(&chunk(240, 100, 100, false), now, FEATURE_HAPTICS_PCM, None);

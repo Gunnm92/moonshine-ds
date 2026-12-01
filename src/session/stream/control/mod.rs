@@ -401,6 +401,7 @@ struct AudioStats {
 	haptics_peak: u16,
 	speaker_peak: u16,
 	no_peer: u64,
+	send_failed: u64,
 }
 
 impl Default for AudioStats {
@@ -413,6 +414,7 @@ impl Default for AudioStats {
 			haptics_peak: 0,
 			speaker_peak: 0,
 			no_peer: 0,
+			send_failed: 0,
 		}
 	}
 }
@@ -425,18 +427,20 @@ fn send_unreliable_to_peer(
 	key: &[u8],
 	sequence_number: u32,
 	payload: &[u8],
-) {
+) -> bool {
 	if let Ok(packet) = encode_control(key, sequence_number, payload)
 		&& let Some(peer) = host.peer_mut(peer_id)
 		&& peer.state() == PeerState::Connected
 	{
-		let _ = peer
+		return peer
 			.send(
 				dualsense_audio::CHANNEL,
 				Packet::new(packet.as_slice(), PacketMode::UnreliableSequenced),
 			)
-			.map_err(|e| tracing::warn!("Failed to send audio to peer: {e}"));
+			.map_err(|e| tracing::warn!("Failed to send audio to peer: {e}"))
+			.is_ok();
 	}
+	false
 }
 
 /// Build the payload for an HDR mode control message (type 0x010e).
@@ -633,7 +637,9 @@ async fn run_control_loop(
 				{
 					let key = context.keys_rx.borrow().remote_input_key.clone();
 					for payload in packets {
-						send_unreliable_to_peer(&mut host, peer_id, &key, sequence_number, &payload);
+						if !send_unreliable_to_peer(&mut host, peer_id, &key, sequence_number, &payload) {
+							audio_stats.send_failed += 1;
+						}
 						sequence_number += 1;
 					}
 				} else if !packets.is_empty() {
@@ -650,6 +656,7 @@ async fn run_control_loop(
 						speaker_peak = audio_stats.speaker_peak,
 						owner,
 						no_peer = audio_stats.no_peer,
+						send_failed = audio_stats.send_failed,
 						"moonshine-ds: DualSense audio (last 5 s)."
 					);
 				}

@@ -355,6 +355,12 @@ propriétés.
   piste, une horloge à 1 kHz pour la sortie DualSense. Les impulsions de
   mesure (20 ms, 16000) se sentent à peine ; 5 impulsions de 300 ms à 28000
   ont été nettement ressenties (chaîne validée de bout en bout).
+- [x] **Cause trouvée (02/12)** : témoin sunshine-ds sous SteamBox, même
+  client : bips entendus. Journal de Moonshine : `Failed to send audio to
+  peer: packet too large: 1020 bytes (max: 888)` — tokio-enet refuse un paquet
+  non fiable plus grand qu'un MTU (C ENet, lui, fragmente). **Aucun** `0x5602`
+  n'était parti (le relevé comptait avant l'envoi). Correctif : paquets
+  haut-parleur de 120 trames (~520 octets) ; le relevé compte `send_failed`.
 - [ ] **Haut-parleur : rien entendu (01/12, 21 h 30).** Script : 3 bips
   440 Hz sur FL/FR (`pacat` dans la sortie DualSense) ; Moonshine envoie bien
   les `0x5602` (80 paquets / 5 s, crête 12000, `owner=7`, négociation
