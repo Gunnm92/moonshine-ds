@@ -322,7 +322,8 @@ propriétés.
   (repli uhid), `Gamepad` avec une variante USB/IP (`UsbipDualSense`), retours
   (vibrations, LED, gâchettes) vers le client, nœuds annoncés au bac à sable.
   **Validé en direct** : une seule DualSense (USB/IP, port vhci 0), reconnue
-  dans Steam et God of War.
+  dans Steam et God of War : icônes PlayStation, gâchettes adaptatives, LED,
+  pavé tactile et gyroscope fonctionnent (ressenti utilisateur).
 - [x] **Essai 0.4 refait : chemin 4b validé (01/12, 19 h 11).** Avec
   `sysfs.path` (carte son de la manette USB/IP, que winepulse suit jusqu'au
   parent USB) et `device.vendor.id=0x054c` / `device.product.id=0x0ce6` au
