@@ -434,6 +434,15 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    maintien écrit ±1 LSB sur les canaux 3-4 au lieu de zéros (généré sur AIBox,
    pas de réseau). Avec un fond continu envoyé par le réseau, la latence monte à
    ~25 ms (tampon du client toujours rempli) : le maintien doit rester local.
+   **ds5.5** (±1 local) : encore de petits à-coups environ une impulsion sur
+   deux ; usbmon 3112 URB (flux interrompu). Carte du dongle : période 96
+   trames (2 ms), tampon 384 : avec 2 ms d'avance, la carte se vidait (XRUN)
+   à chaque réveil tardif. **ds5.6** (avance = une période + 1 ms) : 20/20
+   senties, **parfaitement régulières**, flux continu (6254 URB) ; mais
+   médiane 25,2 ms (1re impulsion 19 ms, carte à l'arrêt) : les effets
+   attendent derrière les 3 ms de ±1, le pré-tampon de 3 ms et l'avancée par
+   période. Piste : pas de pré-tampon quand la carte tourne, et `snd_pcm_rewind`
+   du ±1 en attente à l'arrivée d'un effet.
    Petits bips entendus en jeu (God of War) : à comparer avec sunshine-ds au
    déploiement sur SteamBox (phase 5).
    Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
