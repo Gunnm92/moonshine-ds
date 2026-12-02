@@ -162,7 +162,7 @@ These parts work together:
 Limits:
 
 - When you run Moonshine yourself (not as the service), your user must be in the `moonshine` group. Then the desktop's games also get the stream's gamepads.
-- Without access to `/dev/cuse` (the `moonshine` group and the `cuse` kernel module), applications in the sandbox cannot create input devices, and Steam Input cannot make its virtual controllers. Moonshine logs a warning.
+- Without access to `/dev/cuse` (the `moonshine` group and the `cuse` kernel module, which some kernels such as Unraid's lack), there is no proxy. If Moonshine can write to `/dev/uinput`, the sandbox gets the real `/dev/uinput` instead, and the virtual input devices that appear (Steam Input's controllers, keyboard and mouse) come into it. These devices are not kept apart: other sessions and the desktop can get them too. Moonshine logs a warning. If `/dev/uinput` is not writable either, applications in the sandbox cannot create input devices.
 - The sandbox is not a security boundary. The application still has your files and your session bus.
 
 ### Requirements of the sandbox

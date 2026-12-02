@@ -483,9 +483,30 @@ SteamBox : `SteamBox/TODO.md`, section « Passage à moonshine-ds ».
 ## Reprise suivante (après le 02/12)
 
 - Essais en attente sur `moonshine-test` : pavé tactile (PR 215), haptiques
-  avec la sortie DualSense par manette (bcf7ef3), un jeu Steam Input (impact
-  de l'absence de CUSE ; l'utilisateur vérifie l'impact pour SteamBox).
+  avec la sortie DualSense par manette (bcf7ef3).
 - Le client ds5.7 vaut aussi pour sunshine-ds (corrections côté client
   seulement) : à vérifier en jeu sous SteamBox, ou `measure.py --target steambox`.
-- Phase 5 (SteamBox sur Moonshine) en attente de la décision Steam Input
-  (`cuse.ko` ou vrai `/dev/uinput` + manettes de l'hôte).
+- Phase 5 (SteamBox sur Moonshine) : la question Steam Input est réglée
+  (voir ci-dessous).
+
+## Steam Input sans CUSE (02/12) — fait
+
+Choix : patcher Moonshine plutôt que compiler `cuse.ko` pour le noyau Unraid.
+Inventaire préalable de la bibliothèque SteamBox : Steam Input est actif par
+défaut pour les jeux sans support PS5 déclaré (catégorie Steam 57 ; 59 = API
+Steam Input), forcé pour Clair Obscur et Wukong, et laissé au défaut pour plus
+de 300 raccourcis wsquashfs/Heroic. Seuls F1 25, God of War, RIDE 6 et
+quelques autres l'ont coupé. Sans manette virtuelle, Proton cache la vraie au
+jeu : pas de manette du tout. Une configuration par jeu est exclue.
+
+Correctif (`launcher.rs`, `devices.rs`, `hostdev.rs`) : si le proxy uinput ne
+démarre pas (pas de `/dev/cuse`) et que `/dev/uinput` est accessible en
+écriture, le bac à sable reçoit le vrai `/dev/uinput`. La tâche des
+périphériques y ajoute les périphériques d'entrée virtuels qui apparaissent
+(`/sys/devices/virtual/input`, sauf ceux de Moonshine). Automatique, sans
+réglage. Limite : ces périphériques ne sont pas réservés à la session
+(sans effet dans SteamBox, une seule session).
+
+Validé sur `moonshine-test` avec Clair Obscur (Steam Input forcé) :
+« Microsoft X-Box 360 pad 0 » créé par Steam, ajouté au bac à sable,
+ouvert par `winedevice.exe` ; tout répond en jeu. Release `v0.20.0-ds5.2`.
