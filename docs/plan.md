@@ -450,7 +450,7 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    réduire sans revenir aux XRUN. `snd_pcm_rewind` du ±1 écarté :
    snd-usb-audio copie les trames dans ses URB à l'avance, le début de l'effet
    serait perdu. Installée sur AIBox (`moonlight.appimage`) ; ds5.6, ds5.5,
-   ds5.4, ds5.3 gardées à côté. Fork `ds5-low-latency` poussé (7118303c), pas
+   ds5.4, ds5.3 gardées à côté. Fork `ds5-low-latency` poussé (7118303c), release GitHub `v6.2.0-ds5.7` (AppImage envoyée à la main), pas
    de release GitHub (Actions bloqué au niveau du compte) : AppImage construite
    par `moonlight-qt/build-ds5/build.sh` (Docker ubuntu:22.04, dépendances dans
    le volume `moonlight-deps`, ~20 min).
