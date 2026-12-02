@@ -443,6 +443,17 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    attendent derrière les 3 ms de ±1, le pré-tampon de 3 ms et l'avancée par
    période. Piste : pas de pré-tampon quand la carte tourne, et `snd_pcm_rewind`
    du ±1 en attente à l'arrivée d'un effet.
+   **ds5.7, retenue (02/12, 2 h)** : pas de pré-tampon quand le maintien fait
+   tourner la carte → 20/20, **médiane 23,3 ms** (18,7-24,5), flux continu,
+   sensation **parfaitement régulière**. Le reste de l'écart avec 18 ms (carte
+   à l'arrêt) est l'avance de maintien (une période + 1 ms), qu'on ne peut pas
+   réduire sans revenir aux XRUN. `snd_pcm_rewind` du ±1 écarté :
+   snd-usb-audio copie les trames dans ses URB à l'avance, le début de l'effet
+   serait perdu. Installée sur AIBox (`moonlight.appimage`) ; ds5.6, ds5.5,
+   ds5.4, ds5.3 gardées à côté. Fork `ds5-low-latency` poussé (7118303c), pas
+   de release GitHub (Actions bloqué au niveau du compte) : AppImage construite
+   par `moonlight-qt/build-ds5/build.sh` (Docker ubuntu:22.04, dépendances dans
+   le volume `moonlight-deps`, ~20 min).
    Petits bips entendus en jeu (God of War) : à comparer avec sunshine-ds au
    déploiement sur SteamBox (phase 5).
    Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
