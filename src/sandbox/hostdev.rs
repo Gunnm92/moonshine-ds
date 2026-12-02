@@ -111,6 +111,25 @@ pub(super) fn is_host_gamepad(sysfs_node: &Path) -> bool {
 	has_gamepad_buttons(&device)
 }
 
+/// Whether a host input node (by its sysfs folder, as udev reports it) is a virtual input device
+/// that is not one of Moonshine's pads: a device that a program made through `/dev/uinput`. Without
+/// the uinput proxy (no CUSE, as in some containers), the sandbox gets the real `/dev/uinput`, and
+/// this is how the devices that Steam Input makes there come into the sandbox.
+pub(super) fn is_foreign_virtual_input(sysfs_node: &Path) -> bool {
+	let path = std::fs::canonicalize(sysfs_node).unwrap_or_else(|_| sysfs_node.to_path_buf());
+	if !path.starts_with("/sys/devices/virtual/input") {
+		return false;
+	}
+	let device = path.join("device");
+	let name = std::fs::read_to_string(device.join("name")).unwrap_or_default();
+	let name = name.trim_end();
+	if name.starts_with("Moonshine ") || name.ends_with(super::NAME_SUFFIX) {
+		return false;
+	}
+	let phys = std::fs::read_to_string(device.join("phys")).unwrap_or_default();
+	!phys.starts_with(MOONSHINE_PHYS)
+}
+
 /// The computer's own controllers' input nodes, for `host_gamepads`.
 pub(super) fn host_gamepad_nodes() -> Vec<String> {
 	let Ok(entries) = std::fs::read_dir("/sys/class/input") else {
@@ -278,6 +297,12 @@ mod tests {
 		// A game pad usage in a physical collection (0x00) is not an application.
 		assert!(!descriptor_is_gamepad(&[0x05, 0x01, 0x09, 0x05, 0xa1, 0x00, 0xc0]));
 		assert!(!descriptor_is_gamepad(&[0x05]));
+	}
+
+	#[test]
+	fn only_virtual_input_devices_are_foreign_virtual_inputs() {
+		assert!(!is_foreign_virtual_input(Path::new("/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/input/input3/event3")));
+		assert!(!is_foreign_virtual_input(Path::new("/nonexistent/devices/virtual/input/input9/event9")));
 	}
 
 	#[test]

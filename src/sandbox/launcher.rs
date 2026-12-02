@@ -175,7 +175,7 @@ impl SandboxedApplication {
 		let init_arg =
 			serde_json::to_string(&init_spec).map_err(|e| tracing::error!("Failed to encode the init's spec: {e}"))?;
 
-		let devices = sandbox_devices(spec.sandbox, spec.host_gamepads);
+		let mut devices = sandbox_devices(spec.sandbox, spec.host_gamepads);
 		// The nodes directly in /dev, so the device task can remove them when they go away.
 		let bound_nodes: Vec<String> = devices
 			.iter()
@@ -193,13 +193,24 @@ impl SandboxedApplication {
 				.await
 				.map_err(|e| e.to_string())
 				.and_then(|result| result)
-				.map_err(|e| {
-					tracing::warn!(
-						"Applications in the sandbox cannot create input devices (such as Steam Input's controllers): the uinput proxy failed: {e}."
-					)
-				})
+				.map_err(|e| tracing::warn!("The uinput proxy failed: {e}."))
 				.ok()
 		};
+		// Without the proxy (no CUSE, as in a container on a kernel without it), give the sandbox
+		// the real /dev/uinput, so Steam Input can still make its virtual controllers. The device
+		// task then adds the virtual devices that appear. They are not marked as the session's, so
+		// other sessions and the desktop could get them too.
+		let host_uinput = uinput_proxy.is_none() && host_uinput_usable();
+		if host_uinput {
+			tracing::warn!(
+				"Applications in the sandbox get the real /dev/uinput: their virtual devices (such as Steam Input's controllers) are not kept apart from other sessions."
+			);
+			devices.push(Entry::Bind(PathBuf::from(HOST_UINPUT)));
+		} else if uinput_proxy.is_none() {
+			tracing::warn!(
+				"Applications in the sandbox cannot create input devices (such as Steam Input's controllers): no uinput proxy, and /dev/uinput is not writable."
+			);
+		}
 		let plan = MountPlan {
 			devices,
 			uinput: uinput_proxy.as_ref().map(|proxy| proxy.node().to_path_buf()),
@@ -332,6 +343,7 @@ impl SandboxedApplication {
 			super::device_tag(spec.session_name),
 			helper_socket,
 			spec.host_gamepads,
+			host_uinput,
 			bound_nodes,
 		)
 		.ok();
@@ -624,6 +636,15 @@ fn private_runtime(manager: &UserManagerSpec, spec: &LaunchSpec<'_>) -> PrivateR
 fn steam_path(envs: &[String]) -> String {
 	let path = env_value(envs, "PATH").unwrap_or("/usr/local/bin:/usr/bin:/bin");
 	format!("{STEAM_HELPERS}:{path}")
+}
+
+/// The real uinput device.
+const HOST_UINPUT: &str = "/dev/uinput";
+
+/// Whether Moonshine can write to the real `/dev/uinput` (the application in the sandbox has the
+/// same user and groups).
+fn host_uinput_usable() -> bool {
+	std::fs::OpenOptions::new().write(true).open(HOST_UINPUT).is_ok()
 }
 
 /// The host's devices for the sandbox, and the configured extra devices that exist.

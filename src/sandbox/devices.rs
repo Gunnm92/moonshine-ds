@@ -69,7 +69,15 @@ pub(super) struct DeviceTask {
 impl DeviceTask {
 	/// Start the task. `helper` is the device helper's socket, after its `ready`. `bound` are the
 	/// nodes directly in `/dev` that bwrap bound when the sandbox started.
-	pub fn start(tag: String, helper: OwnedFd, host_gamepads: bool, bound: Vec<String>) -> Result<Self, ()> {
+	/// With `host_uinput`, the sandbox has the real `/dev/uinput`, and the task adds the virtual
+	/// input devices that appear (see [`hostdev::is_foreign_virtual_input`]).
+	pub fn start(
+		tag: String,
+		helper: OwnedFd,
+		host_gamepads: bool,
+		host_uinput: bool,
+		bound: Vec<String>,
+	) -> Result<Self, ()> {
 		let monitor = open_monitor().map_err(|e| tracing::error!("Failed to listen to udev events: {e}"))?;
 		let pipe = || {
 			rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK)
@@ -94,6 +102,7 @@ impl DeviceTask {
 					tag,
 					helper,
 					host_gamepads,
+					host_uinput,
 					bound: bound.into_iter().collect(),
 					added: BTreeSet::new(),
 					expected: HashMap::new(),
@@ -129,6 +138,8 @@ struct Task {
 	helper: OwnedFd,
 	/// Whether the sandbox also gets the computer's own controllers.
 	host_gamepads: bool,
+	/// Whether the sandbox has the real `/dev/uinput` (no uinput proxy).
+	host_uinput: bool,
 	/// The nodes that bwrap bound when the sandbox started.
 	bound: BTreeSet<String>,
 	/// The nodes that the device helper added.
@@ -248,14 +259,18 @@ impl Task {
 	}
 
 	/// Whether the sandbox gets a node that appeared: the session's pads, the host's nodes directly
-	/// in `/dev` that are not hidden, and with `host_gamepads` the computer's own controllers.
+	/// in `/dev` that are not hidden, with `host_gamepads` the computer's own controllers, and with
+	/// `host_uinput` the virtual devices made through the real `/dev/uinput`.
 	fn wants(&self, event: &Event, node: &str) -> bool {
 		if belongs_to(event, &self.tag) {
 			return true;
 		}
 		let sysfs = Path::new("/sys").join(event.devpath.trim_start_matches('/'));
 		match node.strip_prefix("/dev/input/") {
-			Some(_) => self.host_gamepads && hostdev::is_host_gamepad(&sysfs),
+			Some(_) => {
+				(self.host_gamepads && hostdev::is_host_gamepad(&sysfs))
+					|| (self.host_uinput && hostdev::is_foreign_virtual_input(&sysfs))
+			},
 			None => node
 				.strip_prefix("/dev/")
 				.is_some_and(|name| !hostdev::is_hidden(name, self.host_gamepads)),
