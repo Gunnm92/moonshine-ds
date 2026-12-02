@@ -425,6 +425,15 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    moonlight-qt `ds5-low-latency`) : continuer à écrire du silence quelques
    secondes après le dernier son (dongle « éveillé » pendant le jeu), et rouvrir
    la carte après un échec au lieu d'abandonner (blocage `XRUN` ci-dessus).
+   **Client ds5.4 (02/12, maintien du flux 5 s + relance sur erreur, AppImage
+   construite en Docker, `moonlight-qt/build-ds5/build.sh`)** : 20 impulsions
+   sans fond → 20/20 senties, médiane 17,5 ms (×2). Mais ressenti « par
+   à-coups, comme une file qui se débloque » : le DS5Dongle met en file les blocs
+   **entièrement nuls**. Essai depuis le serveur (`measure.py --dither`, ±1
+   alternant au lieu des zéros) : **parfaitement régulier**. Client ds5.5 : le
+   maintien écrit ±1 LSB sur les canaux 3-4 au lieu de zéros (généré sur AIBox,
+   pas de réseau). Avec un fond continu envoyé par le réseau, la latence monte à
+   ~25 ms (tampon du client toujours rempli) : le maintien doit rester local.
    Petits bips entendus en jeu (God of War) : à comparer avec sunshine-ds au
    déploiement sur SteamBox (phase 5).
    Ancienne note : horloge 1 kHz pour la sortie DualSense (étalement de 10 ms dû aux blocs
