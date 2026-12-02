@@ -473,3 +473,13 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
    avec `dualsense = "usbip"`.
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.
+
+## Reprise suivante (après le 02/12)
+
+- Essais en attente sur `moonshine-test` : pavé tactile (PR 215), haptiques
+  avec la sortie DualSense par manette (bcf7ef3), un jeu Steam Input (impact
+  de l'absence de CUSE ; l'utilisateur vérifie l'impact pour SteamBox).
+- Le client ds5.7 vaut aussi pour sunshine-ds (corrections côté client
+  seulement) : à vérifier en jeu sous SteamBox, ou `measure.py --target steambox`.
+- Phase 5 (SteamBox sur Moonshine) en attente de la décision Steam Input
+  (`cuse.ko` ou vrai `/dev/uinput` + manettes de l'hôte).
