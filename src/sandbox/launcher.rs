@@ -219,9 +219,10 @@ impl SandboxedApplication {
 			profile_home: spec.profile_home.clone(),
 			working_directory: spec.working_directory.clone(),
 			steam_helpers: spec.steam_integration,
-			private_runtime: user_manager
-				.as_ref()
-				.map(|(_, manager)| private_runtime(manager, &spec)),
+			private_runtime: match &user_manager {
+				Some((_, manager)) => Some(private_runtime(manager, &spec)),
+				None => private_runtime_without_manager(spec.session_name, &spec.envs),
+			},
 			x11_sockets: x11_sockets(),
 			x11_locks: x11_locks(),
 		};
@@ -617,19 +618,57 @@ fn prepare_user_manager(spec: &LaunchSpec<'_>) -> Option<(SandboxCgroup, UserMan
 /// at [`user_manager::HOST_BUS`], for when the manager does not get ready.
 fn private_runtime(manager: &UserManagerSpec, spec: &LaunchSpec<'_>) -> PrivateRuntime {
 	let dir = Path::new(&manager.runtime_dir);
-	let mut binds = vec![dir.join(spec.session_name)];
-	if let Some(display) = env_value(&spec.envs, "WAYLAND_DISPLAY") {
+	PrivateRuntime {
+		dir: dir.to_path_buf(),
+		binds: session_runtime_binds(dir, spec.session_name, &spec.envs, false),
+		host_bus: manager.fallback_bus.as_ref().map(|_| dir.join("bus")),
+	}
+}
+
+/// The private runtime folder without a user manager of the sandbox's own (moonshine-ds: in a
+/// container whose cgroups are read-only, for example). Without it, the sandbox saw the whole
+/// `$XDG_RUNTIME_DIR`, the desktop's PipeWire too, and SDL3 (PipeWire before PulseAudio) sent the
+/// game's sound to the desktop instead of the stream. The session's PulseAudio folder and Wayland
+/// socket stay, and the application's own session bus (`DBUS_SESSION_BUS_ADDRESS`), which is its
+/// bus when there is no manager. `None` without `XDG_RUNTIME_DIR`.
+fn private_runtime_without_manager(session_name: &str, envs: &[String]) -> Option<PrivateRuntime> {
+	let dir = Path::new(env_value(envs, "XDG_RUNTIME_DIR")?);
+	if !dir.is_absolute() || !dir.is_dir() {
+		return None;
+	}
+	Some(PrivateRuntime {
+		dir: dir.to_path_buf(),
+		binds: session_runtime_binds(dir, session_name, envs, true),
+		host_bus: None,
+	})
+}
+
+/// The entries of the runtime folder `dir` that the sandbox keeps: the session's folder (its
+/// PulseAudio server), the compositor's Wayland socket and its lock, and with `with_bus` the
+/// socket of `DBUS_SESSION_BUS_ADDRESS`. Only existing entries inside `dir`.
+fn session_runtime_binds(dir: &Path, session_name: &str, envs: &[String], with_bus: bool) -> Vec<PathBuf> {
+	let mut binds = vec![dir.join(session_name)];
+	if let Some(display) = env_value(envs, "WAYLAND_DISPLAY") {
 		let socket = dir.join(display);
 		binds.push(PathBuf::from(format!("{}.lock", socket.display())));
 		binds.push(socket);
 	}
+	if with_bus && let Some(bus) = env_value(envs, "DBUS_SESSION_BUS_ADDRESS").and_then(unix_bus_path) {
+		binds.push(bus);
+	}
 	binds.retain(|path| path.starts_with(dir) && path.exists());
 	binds.sort();
-	PrivateRuntime {
-		dir: dir.to_path_buf(),
-		binds,
-		host_bus: manager.fallback_bus.as_ref().map(|_| dir.join("bus")),
-	}
+	binds.dedup();
+	binds
+}
+
+/// The socket of a D-Bus address of the form `unix:path=<socket>[,<key>=<value>...]`.
+fn unix_bus_path(address: &str) -> Option<PathBuf> {
+	let rest = address.strip_prefix("unix:")?;
+	rest.split(',')
+		.find_map(|pair| pair.strip_prefix("path="))
+		.filter(|path| !path.is_empty())
+		.map(PathBuf::from)
 }
 
 /// The application's `PATH` with [`STEAM_HELPERS`] first. A later entry wins, as in `Command::env`.
@@ -985,6 +1024,62 @@ mod tests {
 		let pos = |x: &str| a.iter().position(|y| y == x).unwrap();
 		assert!(pos("--dev") < pos("/dev/dri"));
 		assert!(pos("--tmpfs") < pos("/run/user"));
+	}
+
+	#[test]
+	fn the_session_bus_address_gives_its_socket() {
+		assert_eq!(
+			unix_bus_path("unix:path=/run/user/99/bus-moonshine"),
+			Some(PathBuf::from("/run/user/99/bus-moonshine"))
+		);
+		assert_eq!(
+			unix_bus_path("unix:path=/run/user/1000/bus,guid=0123"),
+			Some(PathBuf::from("/run/user/1000/bus"))
+		);
+		assert_eq!(unix_bus_path("unix:abstract=/tmp/dbus-x"), None);
+		assert_eq!(unix_bus_path("tcp:host=localhost,port=1"), None);
+	}
+
+	/// Without a user manager, the sandbox still gets a private runtime folder: the session's
+	/// folder, the Wayland socket and the application's bus stay, the desktop's PipeWire does not.
+	#[test]
+	fn without_a_user_manager_the_runtime_folder_is_still_private() {
+		let dir = tempfile::tempdir().unwrap();
+		let runtime = dir.path();
+		for name in ["moonshine", "pipewire-0", "bus", "wayland-1"] {
+			std::fs::create_dir(runtime.join(name)).unwrap();
+		}
+		std::fs::write(runtime.join("wayland-1.lock"), "").unwrap();
+		std::fs::write(runtime.join("bus-moonshine"), "").unwrap();
+		let envs = vec![
+			format!("XDG_RUNTIME_DIR={}", runtime.display()),
+			"WAYLAND_DISPLAY=wayland-1".to_string(),
+			format!("DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus-moonshine", runtime.display()),
+		];
+
+		let private = private_runtime_without_manager("moonshine", &envs).unwrap();
+		assert_eq!(private.dir, runtime);
+		assert_eq!(
+			private.binds,
+			vec![
+				runtime.join("bus-moonshine"),
+				runtime.join("moonshine"),
+				runtime.join("wayland-1"),
+				runtime.join("wayland-1.lock"),
+			]
+		);
+		assert!(private.host_bus.is_none());
+
+		// A bus outside the runtime folder is not bound (the sandbox shares the host's other paths).
+		let outside = vec![
+			format!("XDG_RUNTIME_DIR={}", runtime.display()),
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/elsewhere".to_string(),
+		];
+		let private = private_runtime_without_manager("moonshine", &outside).unwrap();
+		assert_eq!(private.binds, vec![runtime.join("moonshine")]);
+
+		assert!(private_runtime_without_manager("moonshine", &[]).is_none());
+		assert!(private_runtime_without_manager("moonshine", &["XDG_RUNTIME_DIR=relative".to_string()]).is_none());
 	}
 
 	#[test]

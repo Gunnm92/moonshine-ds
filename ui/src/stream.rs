@@ -344,6 +344,7 @@ pub(crate) async fn serve<B: Backend>(
 	port: u16,
 	certificate: WebTransportCertificate,
 	access: Arc<Access>,
+	alive: tokio::sync::watch::Receiver<()>,
 ) -> Result<(Arc<WebTransport>, Vec<JoinHandle<()>>), String> {
 	let identity = match &certificate {
 		WebTransportCertificate::SelfSigned { names } => self_signed(names)?,
@@ -383,6 +384,7 @@ pub(crate) async fn serve<B: Backend>(
 			backend.clone(),
 			webtransport.clone(),
 			access.clone(),
+			alive.clone(),
 		)));
 	}
 
@@ -447,6 +449,7 @@ async fn accept<B: Backend>(
 	backend: Arc<B>,
 	webtransport: Arc<WebTransport>,
 	access: Arc<Access>,
+	alive: tokio::sync::watch::Receiver<()>,
 ) {
 	loop {
 		let incoming = endpoint.accept().await;
@@ -460,7 +463,7 @@ async fn accept<B: Backend>(
 			incoming.refuse();
 			continue;
 		}
-		tokio::spawn(session(incoming, backend.clone(), webtransport.clone(), access.clone()));
+		crate::spawn_scoped(&alive, session(incoming, backend.clone(), webtransport.clone(), access.clone()));
 	}
 }
 

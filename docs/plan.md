@@ -510,3 +510,32 @@ réglage. Limite : ces périphériques ne sont pas réservés à la session
 Validé sur `moonshine-test` avec Clair Obscur (Steam Input forcé) :
 « Microsoft X-Box 360 pad 0 » créé par Steam, ajouté au bac à sable,
 ouvert par `winedevice.exe` ; tout répond en jeu. Release `v0.20.0-ds5.2`.
+
+## Phase 5 dans SteamBox : son des jeux SDL3 et arrêt bloqué (02/12, v0.20.0-ds5.3)
+
+**Son de Longshot vers le bureau Selkies.** Dans SteamBox, le bac à sable n'a
+pas de gestionnaire systemd (cgroup du conteneur en lecture seule : « cannot
+create the cgroup … Read-only file system »). Sans lui, `private_runtime`
+n'était jamais construit : les applis voyaient tout `/run/user/99`, dont le
+`pipewire-0` du bureau. SDL3 essaie PipeWire avant PulseAudio : Longshot
+jouait vers le puits `selkies` (vu dans `pw-dump`), rien dans Moonlight ; Wine
+et Steam (PulseAudio, `PULSE_SERVER`) n'étaient pas touchés. Correctif
+(`launcher.rs`, `private_runtime_without_manager`) : runtime privé aussi sans
+gestionnaire, avec le dossier de la session, le socket Wayland et le socket
+de `DBUS_SESSION_BUS_ADDRESS` s'il est dans le runtime. Contournement côté
+SteamBox en attendant : `PIPEWIRE_REMOTE` inexistant et
+`SDL_AUDIO_DRIVER=pulseaudio` dans l'`env` des applis.
+
+**Arrêt bloqué avec le panneau ouvert.** Après SIGTERM ou « Redémarrer » du
+panneau, Moonshine ne sortait jamais tant qu'un onglet était ouvert :
+`ui/src/lib.rs` lançait chaque connexion (HTTP, WebSocket) et chaque flux
+navigateur (`stream.rs`) par `tokio::spawn` détaché, et `UiServer::drop`
+n'arrêtait que les boucles d'écoute ; les connexions gardaient le backend,
+donc le `SessionManager`, dont le jeton de délai retient l'arrêt global.
+Correctif : `spawn_scoped`, ces tâches s'arrêtent quand le `UiServer` (et
+l'émetteur `watch` qu'il garde) est libéré. Test
+`connections_stop_with_the_control_panel`.
+
+Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib sandbox::`
+34/35 (`profiles::delete_removes_read_only_folders` échoue en root dans le
+conteneur de compilation, sans rapport).
