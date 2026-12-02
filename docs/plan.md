@@ -474,6 +474,12 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
 - [ ] Sortie DualSense : passer de l'essai (`MOONSHINE_DS_SINK`) au réglage
   normal (créée quand `dualsense = "usbip"`), une par manette.
 
+## Publication (02/12)
+
+Branche `dualsense` poussée sur Gunnm92/moonshine-ds ; release
+`v0.20.0-ds5.1` (archive `usr/` : binaire, couche WSI, règles udev). Suite
+SteamBox : `SteamBox/TODO.md`, section « Passage à moonshine-ds ».
+
 ## Reprise suivante (après le 02/12)
 
 - Essais en attente sur `moonshine-test` : pavé tactile (PR 215), haptiques
