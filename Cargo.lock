@@ -1308,9 +1308,9 @@ dependencies = [
 
 [[package]]
 name = "ferriscope"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff6fc8b3d18f06920b1945e0e8da56419e4acf7c28d3a2ca421206d08028d22d"
+checksum = "63e72c82f8b77804fe2c2cdfeaeed94dbb0ed0c617e1530e6cfd9e6ac3ff6f93"
 dependencies = [
  "bitflags",
  "ferriscope-smithay",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "aes 0.9.2",
  "aes-gcm",
@@ -2463,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine-tools"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "async-shutdown",
  "clap",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine-ui"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "fec-rs",
  "futures-util",
@@ -2868,9 +2868,9 @@ dependencies = [
 
 [[package]]
 name = "pixelforge"
-version = "0.14.1"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c43230306c3ad3adfd3196437944b76025dcb078cc4e1053a8015052c01fba5"
+checksum = "430e38cd4f6cc2339151794e6f9c76d6207759623a98a0a1acea8c2e645a697e"
 dependencies = [
  "futures-channel",
  "futures-core",

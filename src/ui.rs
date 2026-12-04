@@ -389,6 +389,8 @@ pub struct UiContext {
 	pub health: Option<HealthReport>,
 	pub supported_codecs: u32,
 	pub hdr_supported: bool,
+	/// Whether the GPU runs PyroWave, which the browser stream offers.
+	pub pyrowave_supported: bool,
 	pub logs: LogBuffer,
 	/// Set when the user asks for a restart, before the shutdown starts.
 	pub restart_requested: Arc<AtomicBool>,
@@ -511,6 +513,7 @@ pub struct UiBackend {
 	gpu_name: String,
 	supported_codecs: u32,
 	hdr_supported: bool,
+	pyrowave_supported: bool,
 	logs: LogBuffer,
 	stats_tx: broadcast::Sender<StatsEvent>,
 	stream: Arc<Mutex<Option<StreamStart>>>,
@@ -562,6 +565,7 @@ fn stream_start(info: &StreamInfo) -> StreamStart {
 			VideoFormat::H264 => "H.264",
 			VideoFormat::Hevc => "HEVC",
 			VideoFormat::Av1 => "AV1",
+			VideoFormat::PyroWave => "PyroWave",
 		}
 		.to_string(),
 		hdr: info.dynamic_range == VideoDynamicRange::Hdr,
@@ -586,7 +590,9 @@ fn frame_sample(frame: &FrameStats) -> FrameSample {
 	}
 }
 
-fn codec_names(codecs: u32) -> Vec<String> {
+/// The codecs a Moonlight client can get (`codecs`, the health check's flags), and PyroWave for
+/// the browser.
+fn codec_names(codecs: u32, pyrowave: bool) -> Vec<String> {
 	let mut names = Vec::new();
 	if codecs & healthcheck::CODEC_H264 != 0 {
 		names.push("H.264".to_string());
@@ -596,6 +602,9 @@ fn codec_names(codecs: u32) -> Vec<String> {
 	}
 	if codecs & (healthcheck::CODEC_AV1_MAIN8 | healthcheck::CODEC_AV1_MAIN10) != 0 {
 		names.push("AV1".to_string());
+	}
+	if pyrowave {
+		names.push("PyroWave".to_string());
 	}
 	names
 }
@@ -684,6 +693,7 @@ impl UiBackend {
 			gpu_name,
 			supported_codecs: context.supported_codecs,
 			hdr_supported: context.hdr_supported,
+			pyrowave_supported: context.pyrowave_supported,
 			logs: context.logs,
 			stats_tx,
 			stream,
@@ -1321,6 +1331,13 @@ const SCANNER_KINDS: &[ScannerKindSpec] = &[
 		default: r#"{"type":"heroic","command":["heroic","--no-gui","heroic://launch?appName={app_name}&runner={runner}"]}"#,
 	},
 	ScannerKindSpec {
+		kind: "epic",
+		name: "Epic Games Launcher",
+		description: "Games installed by the Epic Games Launcher.",
+		path_label: "Epic data folder",
+		default: r#"{"type":"epic","command":["epic-games-launcher","com.epicgames.launcher://apps/{app_id}?action=launch&silent=true"]}"#,
+	},
+	ScannerKindSpec {
 		kind: "bottles",
 		name: "Bottles",
 		description: "Programs in your bottles.",
@@ -1358,6 +1375,7 @@ fn scanner_kind(config: &ApplicationScannerConfig) -> &'static str {
 		ApplicationScannerConfig::Desktop(_) => "desktop",
 		ApplicationScannerConfig::Lutris(_) => "lutris",
 		ApplicationScannerConfig::Heroic(_) => "heroic",
+		ApplicationScannerConfig::Epic(_) => "epic",
 		ApplicationScannerConfig::Bottles(_) => "bottles",
 		ApplicationScannerConfig::Faugus(_) => "faugus",
 	}
@@ -1385,6 +1403,7 @@ fn scanner_path(config: &ApplicationScannerConfig) -> String {
 			.join("\n"),
 		ApplicationScannerConfig::Lutris(config) => config.pga_db.display().to_string(),
 		ApplicationScannerConfig::Heroic(config) => config.config_dir.display().to_string(),
+		ApplicationScannerConfig::Epic(config) => config.data_dir.display().to_string(),
 		ApplicationScannerConfig::Bottles(config) => config.data_dir.display().to_string(),
 		ApplicationScannerConfig::Faugus(config) => config.data_dir.display().to_string(),
 	}
@@ -1396,6 +1415,7 @@ fn scanner_form(config: &ApplicationScannerConfig) -> ScannerForm {
 		ApplicationScannerConfig::Desktop(c) => (&c.pre_command, &c.post_command, &c.env),
 		ApplicationScannerConfig::Lutris(c) => (&c.pre_command, &c.post_command, &c.env),
 		ApplicationScannerConfig::Heroic(c) => (&c.pre_command, &c.post_command, &c.env),
+		ApplicationScannerConfig::Epic(c) => (&c.pre_command, &c.post_command, &c.env),
 		ApplicationScannerConfig::Bottles(c) => (&c.pre_command, &c.post_command, &c.env),
 		ApplicationScannerConfig::Faugus(c) => (&c.pre_command, &c.post_command, &c.env),
 	};
@@ -1513,7 +1533,7 @@ impl Backend for UiBackend {
 				name: self.startup.name.clone(),
 				version: env!("CARGO_PKG_VERSION").to_string(),
 				gpu: self.gpu_name.clone(),
-				codecs: codec_names(self.supported_codecs),
+				codecs: codec_names(self.supported_codecs, self.pyrowave_supported),
 				hdr: self.hdr_supported,
 				browser_streaming: self.startup.ui.streaming,
 				address: self.startup.address.clone(),
@@ -1869,16 +1889,14 @@ impl Backend for UiBackend {
 		};
 
 		// The codecs that both the browser and the GPU support in 10 bits, best first. H.264 has no
-		// HDR here.
-		let codecs_10bit: Vec<VideoFormat> = [VideoCodec::Hevc, VideoCodec::Av1]
+		// HDR here. PyroWave comes last: the browser offers it only when the user chose it.
+		let codecs_10bit: Vec<VideoFormat> = [VideoCodec::Hevc, VideoCodec::Av1, VideoCodec::Pyrowave]
 			.into_iter()
 			.filter(|codec| request.codecs_10bit.contains(codec))
-			.filter(|codec| {
-				let flag = match codec {
-					VideoCodec::Hevc => healthcheck::CODEC_HEVC_MAIN10,
-					_ => healthcheck::CODEC_AV1_MAIN10,
-				};
-				self.supported_codecs & flag != 0
+			.filter(|codec| match codec {
+				VideoCodec::Hevc => self.supported_codecs & healthcheck::CODEC_HEVC_MAIN10 != 0,
+				VideoCodec::Pyrowave => self.pyrowave_supported,
+				_ => self.supported_codecs & healthcheck::CODEC_AV1_MAIN10 != 0,
 			})
 			.map(video_format)
 			.collect();
@@ -1892,23 +1910,29 @@ impl Backend for UiBackend {
 		}
 
 		// The codecs that both the browser and the GPU support, best first.
-		let codecs: Vec<VideoFormat> = [VideoCodec::Hevc, VideoCodec::H264, VideoCodec::Av1]
-			.into_iter()
-			.filter(|codec| request.codecs.contains(codec))
-			.filter(|codec| {
-				let flags = match codec {
-					VideoCodec::H264 => healthcheck::CODEC_H264,
-					VideoCodec::Hevc => healthcheck::CODEC_HEVC,
-					VideoCodec::Av1 => healthcheck::CODEC_AV1_MAIN8,
-				};
-				self.supported_codecs & flags != 0
-			})
-			.map(video_format)
-			.collect();
+		let codecs: Vec<VideoFormat> = [
+			VideoCodec::Hevc,
+			VideoCodec::H264,
+			VideoCodec::Av1,
+			VideoCodec::Pyrowave,
+		]
+		.into_iter()
+		.filter(|codec| request.codecs.contains(codec))
+		.filter(|codec| {
+			let flags = match codec {
+				VideoCodec::H264 => healthcheck::CODEC_H264,
+				VideoCodec::Hevc => healthcheck::CODEC_HEVC,
+				VideoCodec::Av1 => healthcheck::CODEC_AV1_MAIN8,
+				VideoCodec::Pyrowave => return self.pyrowave_supported,
+			};
+			self.supported_codecs & flags != 0
+		})
+		.map(video_format)
+		.collect();
 		if codecs.is_empty() {
 			return Err(format!(
 				"This browser can decode none of the codecs this computer encodes ({}).",
-				codec_names(self.supported_codecs).join(", ")
+				codec_names(self.supported_codecs, self.pyrowave_supported).join(", ")
 			));
 		}
 
@@ -1941,6 +1965,7 @@ impl Backend for UiBackend {
 				codecs,
 				codecs_10bit,
 				hdr: request.hdr,
+				yuv444: request.yuv444,
 				audio_channels,
 			})
 			.await?;
@@ -1954,6 +1979,7 @@ fn video_format(codec: VideoCodec) -> VideoFormat {
 		VideoCodec::H264 => VideoFormat::H264,
 		VideoCodec::Hevc => VideoFormat::Hevc,
 		VideoCodec::Av1 => VideoFormat::Av1,
+		VideoCodec::Pyrowave => VideoFormat::PyroWave,
 	}
 }
 
@@ -2027,6 +2053,7 @@ fn stream_link(stream: BrowserStream, fec_percent: u8) -> StreamLink {
 				VideoFormat::H264 => VideoCodec::H264,
 				VideoFormat::Hevc => VideoCodec::Hevc,
 				VideoFormat::Av1 => VideoCodec::Av1,
+				VideoFormat::PyroWave => VideoCodec::Pyrowave,
 			},
 			hdr,
 			width,
@@ -2287,5 +2314,29 @@ mod tests {
 		assert!(config.include_hidden);
 		assert_eq!(config.command, ["faugus-launcher", "--game", "{game_id}"]);
 		assert!(scanner_form(&parsed).include_hidden);
+	}
+
+	#[test]
+	fn epic_scanner_forms_round_trip() {
+		let data_dir = tempfile::tempdir().unwrap();
+		let base = default_scanner("epic").unwrap();
+		let form = ScannerForm {
+			kind: "epic".to_string(),
+			path: data_dir.path().display().to_string(),
+			..scanner_form(&base)
+		};
+		let parsed = apply_scanner_form(&form, base).unwrap();
+		let ApplicationScannerConfig::Epic(config) = &parsed else {
+			panic!("expected an Epic scanner, got {parsed:?}");
+		};
+		assert_eq!(config.data_dir, data_dir.path());
+		assert_eq!(
+			config.command,
+			[
+				"epic-games-launcher",
+				"com.epicgames.launcher://apps/{app_id}?action=launch&silent=true"
+			]
+		);
+		assert_eq!(scanner_form(&parsed).path, data_dir.path().display().to_string());
 	}
 }
