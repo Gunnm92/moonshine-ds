@@ -539,3 +539,17 @@ l'émetteur `watch` qu'il garde) est libéré. Test
 Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib sandbox::`
 34/35 (`profiles::delete_removes_read_only_folders` échoue en root dans le
 conteneur de compilation, sans rapport).
+
+## Passage à Moonshine v0.21.0 (04/12, v0.21.0-ds5.4)
+
+Fusion du tag amont `v0.21.0` dans `dualsense` (12 commits restants depuis
+a3fc857, sans conflit). Apports : pré-remplissage de lecture plafonné (SDL
+2.0.14), `SDL_AUDIODRIVER`/`SDL_AUDIO_DRIVER=pulseaudio` dans le bac à sable
+(redondant avec notre runtime privé, sans gêne), ferriscope v0.4.0 (couche
+WSI recompilée), pixelforge v0.15.0, flux pyrowave vers le navigateur,
+confirmation avant l'arrêt d'un stream depuis la page, scanner Epic Games.
+`Cargo.lock` : seule la version de `ds5-usbip` change (0.21.0).
+
+Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib` 293/294
+(`profiles::delete_removes_read_only_folders`, en root, sans rapport).
+Archive reconstruite depuis celle de ds5.3 : binaire, couche WSI, README.
