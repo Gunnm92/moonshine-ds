@@ -478,7 +478,7 @@ Mesure : `python3 tests/latency/measure.py --target moonshine --label …`
 
 Branche `dualsense` poussée sur Gunnm92/moonshine-ds ; release
 `v0.20.0-ds5.1` (archive `usr/` : binaire, couche WSI, règles udev). Suite
-SteamBox : `SteamBox/TODO.md`, section « Passage à moonshine-ds ».
+SteamBox : `TODO.md` de ce dépôt (repris du TODO de SteamBox le 05/12).
 
 ## Reprise suivante (après le 02/12)
 
