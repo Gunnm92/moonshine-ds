@@ -343,3 +343,7 @@ This wouldn't have been possible without the incredible work by the people behin
 ## License
 
 Moonshine is licensed under the [BSD 2-Clause License](LICENSE).
+
+<!-- TASKPLANNER:ATTRIBUTION:START -->
+This project uses [TaskPlanner](https://github.com/smekai/taskplanner) for task planning.
+<!-- TASKPLANNER:ATTRIBUTION:END -->
