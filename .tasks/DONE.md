@@ -1,5 +1,34 @@
 # Done
 
+## TASK-012: Wine en Wayland natif sous ferriscope : couleurs criardes et HDR jamais activé
+**Priority:** P3 | **Tags:** ferriscope, wayland, hdr, couleurs
+**Updated:** 2026-12-07 18:24
+
+Constaté le 07/12 dans SteamBox (ds5.5, ferriscope 0.5.1, appli « Steam Big Picture », session HDR, NVIDIA 620), sur FC 27 (proton-cachyos 11 via wsquashfs-launcher/umu), en changeant une seule variable à la fois dans l'autorun :
+
+| Mode | HDR (Moonshine) | Couleurs |
+|---|---|---|
+| Wayland natif (`PROTON_ENABLE_WAYLAND=1`), `DXVK_HDR=1` | jamais de `Content switched to HDR` | criardes |
+| Wayland natif, `DXVK_HDR=0` | — | criardes |
+| X11 (`winex11.drv`), `DXVK_HDR=0` | — | normales |
+| X11, `DXVK_HDR=1` | HDR (scRGB → BT.2020/PQ) | normales |
+
+Plus de crash en Wayland natif (TASK-010). Ni le jeu, ni le HDR, ni OptiScaler (injecté dans tous les cas via `_defaults.autorun`) ne sont en cause.
+
+**Pistes :**
+- `colour_management.rs` ne convertit rien pour une surface SDR : plutôt un format de swapchain encodé deux fois en sRGB, entre la couche WSI de ferriscope (qui présente toute swapchain au pilote en sRGB-nonlinear) et le WSI Wayland NVIDIA ;
+- HDR : vérifier si la couche WSI rapporte l'espace de couleurs (`swapchain_feedback`) pour une surface Wayland native, et quelle description `wp_color_management` l'emporte (pilote ou Wine) ;
+- journaux `MOONSHINE_LOG=info,ferriscope=debug` pendant une partie en Wayland natif (coupe la session) ;
+- essayer un autre jeu en Wayland natif pour savoir si c'est général ;
+- signaler à hgaiser/ferriscope avec ces éléments.
+
+Contournement : rester en X11 (défaut de l'appli « Steam Big Picture », `winewayland.drv=d`).
+
+### Plan
+
+Corrigé et publié le 07/12 dans `v0.22.0-ds5.6`. Cause : Wine en Wayland natif crée sa swapchain en `R16G16B16A16_SFLOAT` / `PASS_THROUGH_EXT` et décrit la surface lui-même ; la couche WSI ferriscope forçait `SRGB_NONLINEAR`, et le WSI Wayland NVIDIA décrivait la surface en sRGB par-dessus Wine. Correctif `driver_colour_space()` (garde le pass-through sur une surface Wayland native), PR amont https://github.com/hgaiser/ferriscope/pull/7, appliqué en attendant par `dist/install-wsi.sh` depuis `dist/ferriscope-patches/`. Validé en direct sur FC 27 (couleurs normales, HDR). SteamBox passe les jeux Steam en Wayland natif par défaut (SteamBox 62a1b77). À suivre : la PR ; retirer le patch quand une release de ferriscope l'inclut.
+
+---
 ## TASK-010: ferriscope : erreur de protocole wp_color_manager_v1 qui tue les jeux Wine en Wayland natif
 **Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, couleurs
 **Updated:** 2026-12-07 18:09

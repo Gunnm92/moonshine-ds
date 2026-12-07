@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-012 — 2026-12-07
+**What:** Couleurs et HDR corrects pour Wine en Wayland natif : la couche WSI garde le pass-through (v0.22.0-ds5.6).
+**Decisions:** Patch appliqué par `dist/install-wsi.sh` en attendant hgaiser/ferriscope#7.
+**Outcome:** SteamBox passe les jeux Steam en Wayland natif par défaut.
+
+---
+
 ## TASK-010 — 2026-12-07
 **What:** Crash `wp_color_manager_v1` de Wine en Wayland natif corrigé par ferriscope 0.5.1, validé sur FC 27.
 **Outcome:** Couleurs criardes et HDR inactif en Wayland natif (X11 OK) : TASK-012.
