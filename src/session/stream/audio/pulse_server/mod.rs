@@ -125,8 +125,15 @@ fn dualsense_sink(controller: u16, card: &str, format: &pulse::FormatInfo) -> pu
 /// The source that plays the client's microphone.
 const SOURCE_NAME: &str = "moonshine-microphone";
 
-/// The source's index (sources and sinks are numbered apart).
-const SOURCE_INDEX: u32 = 1;
+/// The index of the main sink, "Moonshine virtual output".
+const SINK_INDEX: u32 = 1;
+
+/// The source's index. PulseAudio numbers sources and sinks apart, but PipeWire's pulse server
+/// gives every object its own index, and Steam's audio settings (written for PipeWire) list
+/// sinks and sources by index: with the sink's index, the microphone took the sink's place and
+/// "Moonshine virtual output" was missing from Steam's outputs. Keep it apart from [`SINK_INDEX`]
+/// and the DualSense sinks ([`DS_SINK_BASE_INDEX`] and up).
+const SOURCE_INDEX: u32 = 2;
 
 /// Pre-allocated zero-volume slice for muted streams (up to 8 channels).
 const ZERO_VOL: [f32; 8] = [0.0; 8];
@@ -468,7 +475,7 @@ impl PulseServer {
 
 		let sink_spec = SinkSpec::new(sink_channels);
 
-		let mut dummy_sink = pulse::SinkInfo::new_dummy(1);
+		let mut dummy_sink = pulse::SinkInfo::new_dummy(SINK_INDEX);
 		dummy_sink.name = sink_name.clone();
 		dummy_sink.description = Some(std::ffi::CString::new("Moonshine virtual output").unwrap());
 		dummy_sink.sample_spec = sink_spec.as_pulse_spec();
@@ -1326,6 +1333,13 @@ mod dualsense_sink_tests {
 			encoding: pulse::FormatEncoding::Pcm,
 			props: pulse::Props::new(),
 		}
+	}
+
+	#[test]
+	fn sinks_and_the_microphone_have_distinct_indices() {
+		// Steam lists sinks and sources by index, as PipeWire numbers them: a shared index hides a sink.
+		assert_ne!(SOURCE_INDEX, SINK_INDEX);
+		assert!(SOURCE_INDEX < DS_SINK_BASE_INDEX && SINK_INDEX < DS_SINK_BASE_INDEX);
 	}
 
 	#[test]
