@@ -2,7 +2,7 @@
 
 ## TASK-012: Wine en Wayland natif sous ferriscope : couleurs criardes et HDR jamais activé
 **Priority:** P3 | **Tags:** ferriscope, wayland, hdr, couleurs
-**Updated:** 2026-12-07 18:16
+**Updated:** 2026-12-07 18:20
 
 Constaté le 07/12 dans SteamBox (ds5.5, ferriscope 0.5.1, appli « Steam Big Picture », session HDR, NVIDIA 620), sur FC 27 (proton-cachyos 11 via wsquashfs-launcher/umu), en changeant une seule variable à la fois dans l'autorun :
 
@@ -26,12 +26,12 @@ Contournement : rester en X11 (défaut de l'appli « Steam Big Picture », `wine
 
 ### Plan
 
-**Cause trouvée le 07/12** (journal `FERRISCOPE_WSI_LOG=debug` via l'autorun, sans relancer Moonshine) : en Wayland natif, Wine crée sa swapchain en `R16G16B16A16_SFLOAT` / `PASS_THROUGH_EXT` (image scRGB linéaire, surface décrite par Wine lui-même via `wp_color_management_v1`). La couche WSI ferriscope force `SRGB_NONLINEAR` au pilote (`create_swapchain`, `DRIVER_COLOUR_SPACE`) ; le WSI Wayland NVIDIA décrit alors la surface en sRGB par-dessus Wine (la dernière description l'emporte depuis 0.5.1) : image linéaire affichée en sRGB (couleurs criardes), jamais de HDR. Probablement aussi l'origine du double objet de ferriscope#6.
+**Cause trouvée le 07/12** (journal `FERRISCOPE_WSI_LOG=debug` via l'autorun, sans relancer Moonshine) : en Wayland natif, Wine crée sa swapchain en `R16G16B16A16_SFLOAT` / `PASS_THROUGH_EXT` (image scRGB linéaire, surface décrite par Wine lui-même via `wp_color_management_v1`). La couche WSI ferriscope force `SRGB_NONLINEAR` au pilote ; le WSI Wayland NVIDIA décrit alors la surface en sRGB par-dessus Wine (la dernière description l'emporte depuis 0.5.1) : image linéaire affichée en sRGB (couleurs criardes), jamais de HDR. Probablement aussi l'origine du double objet de ferriscope#6.
 
-**Correctif** : `driver_colour_space()` dans `ferriscope-wsi/src/colour.rs` garde `PASS_THROUGH_EXT` sur une surface Wayland native (test `pass_through_stays_only_on_native_wayland`, 51/51, fmt OK). Commit a9ae5cb sur la branche locale `pass-through-wayland` de `/config/workspace/ferriscope-patch` (base v0.5.1).
+**Correctif** : `driver_colour_space()` dans `ferriscope-wsi/src/colour.rs` garde `PASS_THROUGH_EXT` sur une surface Wayland native (test unitaire, 51/51). Commit a9ae5cb, branche `pass-through-wayland` du fork Gunnm92/ferriscope ; **PR amont : https://github.com/hgaiser/ferriscope/pull/7** (07/12).
 
 **Validé en direct** : FC 27 en Wayland natif, couleurs normales, `Content switched to HDR` dès la création de la swapchain. `.so` corrigée installée à la main dans SteamBox (0.5.1 d'origine en `libferriscope_wsi.so.051`).
 
-Reste : proposer en amont (hgaiser/ferriscope) ; décider si la couche corrigée part dans une release moonshine-ds ; remettre l'autorun de FC 27 (`autorun.cmd.avant-task012`).
+Reste : suivre la PR ; décider si la couche corrigée part dans une release moonshine-ds ; remettre l'autorun de FC 27 (`autorun.cmd.avant-task012`).
 
 ---
