@@ -1,26 +1,8 @@
 # Backlog
 
-## TASK-011: Fusionner la prochaine Moonshine amont (ferriscope 0.5.0, overlay de performances)
-**Priority:** P3 | **Tags:** release, amont, ferriscope
-**Updated:** 2026-12-06 23:48
-
-À faire dès que hgaiser/moonshine publie la version qui suit la v0.21.0 (sa branche principale utilise déjà ferriscope 0.5.0 depuis le 05/12) : fusionner dans la branche `dualsense` et publier une ds5.5.
-
-**Ce qu'apporte ferriscope 0.5.0 :** l'overlay de performances de Steam. Avec `--mangoapp` (`CompositorConfig::mangoapp`, demande `steam` et `xwayland`), ferriscope lance `mangoapp`, et le réglage « Overlay de performances » du menu d'accès rapide fonctionne. `mangoapp_dir` donne le dossier du fichier de config que Steam réécrit : l'appli hébergée doit le voir au même chemin.
-
-**À prévoir côté SteamBox :**
-- `mangoapp` (paquet mangohud) dans l'image ;
-- l'option côté Moonshine (voir comment l'amont l'expose dans `config.toml`) ;
-- la couche WSI (`libferriscope_wsi.so`) et le binaire doivent rester de la même version : installer depuis l'archive de la release.
-
-**Ne corrige pas** ferriscope#6 (HDR et Wayland natif, voir TASK-010) : `colour_management.rs` est inchangé en 0.5.0. Vérifier à la fusion si une version plus récente le corrige.
-
-Pièges de fusion connus : `cargo build --locked` échoue après une fusion amont (relancer sans `--locked`, puis committer Cargo.lock) ; upload gh en 408 → passer par curl (voir mémoire project-moonshine-steambox).
-
----
 ## TASK-010: ferriscope : erreur de protocole wp_color_manager_v1 qui tue les jeux Wine en Wayland natif
-**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr
-**Updated:** 2026-12-06 23:43
+**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, validation
+**Updated:** 2026-12-07 17:18
 
 Constaté le 07/12 dans SteamBox (appli « Steam Big Picture », session HDR, ferriscope v0.4.0 avec moonshine v0.21.0-ds5.4). FC 27 sous proton-cachyos 11 avec `PROTON_ENABLE_WAYLAND=1` démarre en Wayland natif, puis Wine est tué au bout d'environ 10 s :
 
@@ -29,11 +11,9 @@ err:waylanddrv:waylanddrv_unix_read_events Protocol error on wp_color_manager_v1
 err:waylanddrv:wayland_read_events_thread Failed to read events from the compositor, terminating process
 ```
 
-**Amont :** ticket déjà ouvert, https://github.com/hgaiser/ferriscope/issues/6 (« Game crash when entering HDR rendering », 03/12, même erreur `the surface already has a colour management object`, sans réponse). Non corrigé en v0.5.0 : `colour_management.rs` inchangé.
+**Corrigé en amont (07/12) :** ferriscope v0.5.1 (commit 6fc3c4c, ticket https://github.com/hgaiser/ferriscope/issues/6 fermé), repris par Moonshine v0.22.0 et donc par la v0.22.0-ds5.5. Cause confirmée : le WSI du pilote Vulkan (swapchain SDR) et Wine (swapchain HDR) créent chacun un `wp_color_management_surface_v1` sur la même surface ; ferriscope en accepte maintenant un par liaison du gestionnaire. Un autre utilisateur confirme sur le ticket que ça marche.
 
-**Analyse du code (07/12) :** `destroyed()` remet bien le marqueur à zéro, donc ce n'est pas un objet oublié (hypothèse précédente fausse). L'erreur est conforme au protocole : un second `get_surface` arrive sur la même `wl_surface` alors que le premier objet existe encore. Piste non prouvée : `winewayland` et le WSI Wayland du pilote NVIDIA (qui utilise aussi `wp_color_management_v1`, cf. `ferriscope-wsi/src/colour.rs`) en créent chacun un.
-
-Sous `moonshine-gamescope` et avec le pilote X11 de Wine, pas de souci.
+**Reste :** vérifier FC 27 en Wayland natif et en HDR une fois la ds5.5 dans SteamBox (couche WSI 0.5.1 avec le binaire).
 
 **Débloque :** SteamBox TASK-001.
 
@@ -86,15 +66,6 @@ Idée du 02/12, pour plus tard. Aujourd'hui le micro de Moonshine ne vient que d
 - d'abord vérifier que le dongle expose bien une entrée (`arecord -l` sur le client).
 
 **Limite :** les jeux qui cherchent le micro rattaché à la manette (et non le micro par défaut) ne le trouveront pas, comme pour le haut-parleur de Longshot.
-
----
-## TASK-003: Avertissement « Sleep inhibit » à chaque démarrage
-**Priority:** P4 | **Tags:** bug
-**Updated:** 2026-12-06 04:45
-
-Mineur. L'avertissement « Sleep inhibit » (`ServiceUnknown` sur `org.freedesktop.login1`, avec le conseil « groupe moonshine ») revient à chaque démarrage. `check_inhibit` (`src/healthcheck.rs`) interroge logind sans regarder `inhibit_sleep = false`. Or il n'y a pas de logind dans l'image SteamBox, exprès. Sans effet sur le streaming.
-
-**Correctif :** ne lancer ce contrôle que si `inhibit_sleep` vaut `true`, à mettre dans la prochaine release.
 
 ---
 ## TASK-002: Validation en jeu
