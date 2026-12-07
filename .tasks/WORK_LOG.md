@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-008 — 2026-12-07
+**What:** La sortie « moonshine » réapparaît dans les paramètres son de Steam (5.1/7.1 selon l'option).
+**Decisions:** Micro à l'index Pulse 2 : Steam range sorties et sources par index, comme sous PipeWire.
+**Outcome:** Validé en direct ; bug aussi dans l'amont, à proposer.
+
+---
+
 ## TASK-003 — 2026-12-07
 **What:** Le contrôle « Sleep inhibit » ne tourne plus quand `inhibit_sleep = false` (ds5.5).
 

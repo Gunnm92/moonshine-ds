@@ -568,7 +568,10 @@ DualSense). Apports :
   `mangoapp` (paquet mangohud) dans l'image SteamBox.
 - Nouvelle page de lecture du navigateur, BBR pour le flux navigateur.
 
-moonshine-ds : le contrôle « Sleep inhibit » ne tourne plus quand
+moonshine-ds : le micro passe à l'index Pulse 2 (il partageait l'index 1 avec
+la sortie, et Steam, qui range sorties et sources par index comme sous
+PipeWire, n'affichait que le micro) ; validé en direct, la sortie « moonshine »
+réapparaît en 5.1 ou 7.1. Le contrôle « Sleep inhibit » ne tourne plus quand
 `inhibit_sleep = false` (plus d'avertissement au démarrage dans SteamBox).
 
 Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib` 294/295
