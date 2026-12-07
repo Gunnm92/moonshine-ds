@@ -1,8 +1,8 @@
 # Backlog
 
 ## TASK-010: ferriscope : erreur de protocole wp_color_manager_v1 qui tue les jeux Wine en Wayland natif
-**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, validation
-**Updated:** 2026-12-07 17:18
+**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, couleurs
+**Updated:** 2026-12-07 18:05
 
 Constaté le 07/12 dans SteamBox (appli « Steam Big Picture », session HDR, ferriscope v0.4.0 avec moonshine v0.21.0-ds5.4). FC 27 sous proton-cachyos 11 avec `PROTON_ENABLE_WAYLAND=1` démarre en Wayland natif, puis Wine est tué au bout d'environ 10 s :
 
@@ -16,6 +16,15 @@ err:waylanddrv:wayland_read_events_thread Failed to read events from the composi
 **Reste :** vérifier FC 27 en Wayland natif et en HDR une fois la ds5.5 dans SteamBox (couche WSI 0.5.1 avec le binaire).
 
 **Débloque :** SteamBox TASK-001.
+
+### Plan
+
+Tests du 07/12 avec la ds5.5 (ferriscope 0.5.1) dans SteamBox, FC 27, autorun surchargé puis remis d'origine :
+- **Crash corrigé** : en Wayland natif (`PROTON_ENABLE_WAYLAND=1`, `winewayland.drv` chargé), le jeu tient 2 puis 8 min, aucune erreur `wp_color_manager_v1` (avant : tué à ~10 s).
+- **Mais le HDR n'est jamais pris en compte** en Wayland natif : HDR activé en jeu et `DXVK_HDR=1` (posé par l'environnement de la session Steam), Moonshine ne journalise aucun `Content switched to HDR`.
+- **Couleurs criardes en Wayland natif, même en SDR** (`DXVK_HDR=0`) ; normales en X11 avec les mêmes réglages (`winex11.drv`). Ni le HDR, ni le jeu, ni OptiScaler (présent dans les deux cas) ne sont en cause.
+- Le code des descriptions de couleurs de ferriscope ne convertit rien pour une surface SDR : piste plutôt côté swapchain (format sRGB encodé deux fois ? couche WSI ferriscope ou WSI Wayland NVIDIA) que côté `colour_management.rs`.
+- Suite : journaux `MOONSHINE_LOG=info,ferriscope=debug` pendant une partie en Wayland natif (formats de swapchain, retour de la couche WSI) ; essayer un autre jeu en Wayland natif pour savoir si c'est général ; signaler en amont (ferriscope) avec ces éléments.
 
 ---
 ## TASK-006: Monitoring de la DualSense dans le panneau web
