@@ -2,7 +2,7 @@
   "version": 4,
   "taskplannerVersion": "3.1.0",
   "idPrefix": "TASK",
-  "nextId": 8,
+  "nextId": 12,
   "states": [
     {
       "name": "Backlog",
@@ -45,5 +45,6 @@
   "tags": [],
   "insertPosition": "top",
   "aiPlanRequired": true,
-  "readmeAttribution": true
+  "readmeAttribution": true,
+  "mcpConfig": "written"
 }

@@ -12,3 +12,9 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 
 ---
 ```
+
+## TASK-007 — 2026-12-07
+**What:** v0.21.0-ds5.4 validée en jeu dans SteamBox (stream, son 5.1, DualSense).
+**Outcome:** Liste des sorties dans Steam suivie à part (TASK-008).
+
+---
