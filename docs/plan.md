@@ -553,3 +553,24 @@ confirmation avant l'arrêt d'un stream depuis la page, scanner Epic Games.
 Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib` 293/294
 (`profiles::delete_removes_read_only_folders`, en root, sans rapport).
 Archive reconstruite depuis celle de ds5.3 : binaire, couche WSI, README.
+
+## Passage à Moonshine v0.22.0 (07/12, v0.22.0-ds5.5)
+
+Fusion du tag amont `v0.22.0` dans `dualsense`. Un conflit dans
+`src/session/mod.rs` (le `shared_dir` de mangoapp à côté de la sortie
+DualSense). Apports :
+- **ferriscope v0.5.1** : corrige ferriscope#6 (erreur `wp_color_manager_v1`
+  qui tuait les jeux Wine en Wayland natif au passage en HDR : le WSI du pilote
+  Vulkan et Wine ont chacun un objet sur la même surface). Couche WSI recompilée.
+- **Overlay de performances de Steam** (mangoapp) : actif tout seul pour les
+  applis avec `steam_integration`, aucune option. Sa config est dans
+  `$XDG_RUNTIME_DIR/<session>`, déjà monté dans notre runtime privé. Il faut
+  `mangoapp` (paquet mangohud) dans l'image SteamBox.
+- Nouvelle page de lecture du navigateur, BBR pour le flux navigateur.
+
+moonshine-ds : le contrôle « Sleep inhibit » ne tourne plus quand
+`inhibit_sleep = false` (plus d'avertissement au démarrage dans SteamBox).
+
+Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib` 294/295
+(`profiles::delete_removes_read_only_folders`, en root, sans rapport).
+Binaire et couche WSI dans `target-out/ds5.5/`.

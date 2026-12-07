@@ -298,7 +298,11 @@ pub fn run_healthcheck(config: Option<&Config>, gpu: &GpuContext, ports: PortChe
 
 	check_xwayland(&mut report);
 	check_xdg_runtime(&mut report);
-	check_inhibit(&mut report);
+	// moonshine-ds: only with `inhibit_sleep = true` (the default): a container without logind
+	// turns it off and would otherwise warn at every start.
+	if config.is_none_or(|c| c.inhibit_sleep) {
+		check_inhibit(&mut report);
+	}
 	check_kcmp(&mut report);
 
 	// --- Ports (requires config) ---
