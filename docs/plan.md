@@ -578,3 +578,22 @@ réapparaît en 5.1 ou 7.1. Le contrôle « Sleep inhibit » ne tourne plus quan
 Tests : `cargo test -p moonshine-ui` 16/16 ; `cargo test --lib` 294/295
 (`profiles::delete_removes_read_only_folders`, en root, sans rapport).
 Binaire et couche WSI dans `target-out/ds5.5/`.
+
+## Couche WSI corrigée pour Wine en Wayland natif (07/12, v0.22.0-ds5.6)
+
+Avec ferriscope 0.5.1, FC 27 en Wayland natif ne plantait plus (TASK-010),
+mais ses couleurs étaient criardes et la sortie ne passait jamais en HDR, avec
+ou sans HDR dans le jeu ; en X11 tout était normal. Journal de la couche
+(`FERRISCOPE_WSI_LOG=debug`, `FERRISCOPE_WSI_LOG_FILE`, posés dans l'autorun) :
+Wine crée sa swapchain en `R16G16B16A16_SFLOAT` / `PASS_THROUGH_EXT` (image
+scRGB linéaire, surface décrite par Wine via `wp_color_management_v1`). La
+couche donnait `SRGB_NONLINEAR` au pilote pour toute swapchain, et le WSI
+Wayland de NVIDIA décrivait la surface en sRGB par-dessus Wine (depuis 0.5.1,
+la dernière description l'emporte) : image linéaire affichée en sRGB.
+
+Correctif : la couche garde le pass-through sur une surface Wayland native
+(`driver_colour_space`, test unitaire). Proposé en amont (hgaiser/ferriscope#7),
+appliqué en attendant par `dist/install-wsi.sh` depuis
+`dist/ferriscope-patches/` (sauté s'il est déjà dans la version de ferriscope).
+Validé en direct : couleurs normales, HDR dès la création de la swapchain.
+Binaire inchangé depuis ds5.5 (74ae7b91…), couche e7be0141….

@@ -64,4 +64,20 @@ if [ -z "$ferriscope" ]; then
 	esac
 fi
 
+# moonshine-ds: fixes not yet in a ferriscope release (dist/ferriscope-patches),
+# applied once to the checkout. A patch that no longer applies, because the
+# release has it, is skipped.
+for patch in "$root"/dist/ferriscope-patches/*.patch; do
+	[ -e "$patch" ] || continue
+	if git -C "$ferriscope" apply --reverse --check "$patch" 2>/dev/null; then
+		continue
+	fi
+	if git -C "$ferriscope" apply --check "$patch" 2>/dev/null; then
+		git -C "$ferriscope" apply "$patch"
+		echo "applied $(basename "$patch")"
+	else
+		echo "skipped $(basename "$patch"): does not apply" >&2
+	fi
+done
+
 CARGO_TARGET_DIR=$root/target/ferriscope-wsi "$ferriscope/tools/install-wsi.sh" --prefix "$prefix"
