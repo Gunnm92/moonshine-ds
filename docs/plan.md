@@ -564,8 +564,9 @@ DualSense). Apports :
   Vulkan et Wine ont chacun un objet sur la même surface). Couche WSI recompilée.
 - **Overlay de performances de Steam** (mangoapp) : actif tout seul pour les
   applis avec `steam_integration`, aucune option. Sa config est dans
-  `$XDG_RUNTIME_DIR/<session>`, déjà monté dans notre runtime privé. Il faut
-  `mangoapp` (paquet mangohud) dans l'image SteamBox.
+  `$XDG_RUNTIME_DIR/<session>`, déjà monté dans notre runtime privé.
+  mangohud 0.8.4 est déjà dans l'image SteamBox (mangoapp démarré en session) ;
+  sans mangoapp, ferriscope avertit et la session tourne sans overlay.
 - Nouvelle page de lecture du navigateur, BBR pour le flux navigateur.
 
 moonshine-ds : le micro passe à l'index Pulse 2 (il partageait l'index 1 avec
