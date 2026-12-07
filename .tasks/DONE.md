@@ -1,5 +1,27 @@
 # Done
 
+## TASK-011: Fusionner Moonshine v0.22.0 (ferriscope 0.5.1, overlay de performances)
+**Priority:** P3 | **Tags:** release, amont, ferriscope
+**Updated:** 2026-12-07 17:29
+
+À faire dès que hgaiser/moonshine publie la version qui suit la v0.21.0 (sa branche principale utilise déjà ferriscope 0.5.0 depuis le 05/12) : fusionner dans la branche `dualsense` et publier une ds5.5.
+
+**Ce qu'apporte ferriscope 0.5.0 :** l'overlay de performances de Steam. Avec `--mangoapp` (`CompositorConfig::mangoapp`, demande `steam` et `xwayland`), ferriscope lance `mangoapp`, et le réglage « Overlay de performances » du menu d'accès rapide fonctionne. `mangoapp_dir` donne le dossier du fichier de config que Steam réécrit : l'appli hébergée doit le voir au même chemin.
+
+**À prévoir côté SteamBox :**
+- `mangoapp` (paquet mangohud) dans l'image ;
+- l'option côté Moonshine (voir comment l'amont l'expose dans `config.toml`) ;
+- la couche WSI (`libferriscope_wsi.so`) et le binaire doivent rester de la même version : installer depuis l'archive de la release.
+
+**Ne corrige pas** ferriscope#6 (HDR et Wayland natif, voir TASK-010) : `colour_management.rs` est inchangé en 0.5.0. Vérifier à la fusion si une version plus récente le corrige.
+
+Pièges de fusion connus : `cargo build --locked` échoue après une fusion amont (relancer sans `--locked`, puis committer Cargo.lock) ; upload gh en 408 → passer par curl (voir mémoire project-moonshine-steambox).
+
+### Plan
+
+Release `v0.22.0-ds5.5` publiée le 07/12 (tag sur d9caa4e, archive envoyée par curl). Fusion de l'amont v0.22.0 (ferriscope 0.5.1, overlay mangoapp, page play), conflit `src/session/mod.rs` résolu. Inclut TASK-003 et TASK-008 (index du micro), validées en direct. Binaire et WSI installés à la main dans le conteneur SteamBox (anciens en `.ds54`) : à remplacer par l'image au prochain `make push`. Reste côté SteamBox : `mangoapp` dans l'image ; TASK-010 à vérifier en jeu.
+
+---
 ## TASK-008: Steam n'affiche que « Moonshine microphone » dans ses sorties audio
 **Priority:** P2 | **Tags:** audio, steam, bug
 **Updated:** 2026-12-07 17:27

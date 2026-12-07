@@ -13,6 +13,12 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-011 — 2026-12-07
+**What:** Release v0.22.0-ds5.5 : Moonshine v0.22.0 (ferriscope 0.5.1, overlay mangoapp) + index du micro + Sleep inhibit.
+**Outcome:** Installée à la main dans SteamBox (anciens en `.ds54`) ; mangoapp à ajouter à l'image, TASK-010 à vérifier en jeu.
+
+---
+
 ## TASK-008 — 2026-12-07
 **What:** La sortie « moonshine » réapparaît dans les paramètres son de Steam (5.1/7.1 selon l'option).
 **Decisions:** Micro à l'index Pulse 2 : Steam range sorties et sources par index, comme sous PipeWire.
