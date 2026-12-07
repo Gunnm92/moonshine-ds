@@ -13,6 +13,12 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-010 — 2026-12-07
+**What:** Crash `wp_color_manager_v1` de Wine en Wayland natif corrigé par ferriscope 0.5.1, validé sur FC 27.
+**Outcome:** Couleurs criardes et HDR inactif en Wayland natif (X11 OK) : TASK-012.
+
+---
+
 ## TASK-011 — 2026-12-07
 **What:** Release v0.22.0-ds5.5 : Moonshine v0.22.0 (ferriscope 0.5.1, overlay mangoapp) + index du micro + Sleep inhibit.
 **Outcome:** Installée à la main dans SteamBox (anciens en `.ds54`) ; mangoapp à ajouter à l'image, TASK-010 à vérifier en jeu.

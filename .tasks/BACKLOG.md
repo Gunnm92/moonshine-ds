@@ -1,30 +1,28 @@
 # Backlog
 
-## TASK-010: ferriscope : erreur de protocole wp_color_manager_v1 qui tue les jeux Wine en Wayland natif
-**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, couleurs
-**Updated:** 2026-12-07 18:05
+## TASK-012: Wine en Wayland natif sous ferriscope : couleurs criardes et HDR jamais activé
+**Priority:** P3 | **Tags:** ferriscope, wayland, hdr, couleurs
+**Updated:** 2026-12-07 18:09
 
-Constaté le 07/12 dans SteamBox (appli « Steam Big Picture », session HDR, ferriscope v0.4.0 avec moonshine v0.21.0-ds5.4). FC 27 sous proton-cachyos 11 avec `PROTON_ENABLE_WAYLAND=1` démarre en Wayland natif, puis Wine est tué au bout d'environ 10 s :
+Constaté le 07/12 dans SteamBox (ds5.5, ferriscope 0.5.1, appli « Steam Big Picture », session HDR, NVIDIA 620), sur FC 27 (proton-cachyos 11 via wsquashfs-launcher/umu), en changeant une seule variable à la fois dans l'autorun :
 
-```
-err:waylanddrv:waylanddrv_unix_read_events Protocol error on wp_color_manager_v1#81 with code 1
-err:waylanddrv:wayland_read_events_thread Failed to read events from the compositor, terminating process
-```
+| Mode | HDR (Moonshine) | Couleurs |
+|---|---|---|
+| Wayland natif (`PROTON_ENABLE_WAYLAND=1`), `DXVK_HDR=1` | jamais de `Content switched to HDR` | criardes |
+| Wayland natif, `DXVK_HDR=0` | — | criardes |
+| X11 (`winex11.drv`), `DXVK_HDR=0` | — | normales |
+| X11, `DXVK_HDR=1` | HDR (scRGB → BT.2020/PQ) | normales |
 
-**Corrigé en amont (07/12) :** ferriscope v0.5.1 (commit 6fc3c4c, ticket https://github.com/hgaiser/ferriscope/issues/6 fermé), repris par Moonshine v0.22.0 et donc par la v0.22.0-ds5.5. Cause confirmée : le WSI du pilote Vulkan (swapchain SDR) et Wine (swapchain HDR) créent chacun un `wp_color_management_surface_v1` sur la même surface ; ferriscope en accepte maintenant un par liaison du gestionnaire. Un autre utilisateur confirme sur le ticket que ça marche.
+Plus de crash en Wayland natif (TASK-010). Ni le jeu, ni le HDR, ni OptiScaler (injecté dans tous les cas via `_defaults.autorun`) ne sont en cause.
 
-**Reste :** vérifier FC 27 en Wayland natif et en HDR une fois la ds5.5 dans SteamBox (couche WSI 0.5.1 avec le binaire).
+**Pistes :**
+- `colour_management.rs` ne convertit rien pour une surface SDR : plutôt un format de swapchain encodé deux fois en sRGB, entre la couche WSI de ferriscope (qui présente toute swapchain au pilote en sRGB-nonlinear) et le WSI Wayland NVIDIA ;
+- HDR : vérifier si la couche WSI rapporte l'espace de couleurs (`swapchain_feedback`) pour une surface Wayland native, et quelle description `wp_color_management` l'emporte (pilote ou Wine) ;
+- journaux `MOONSHINE_LOG=info,ferriscope=debug` pendant une partie en Wayland natif (coupe la session) ;
+- essayer un autre jeu en Wayland natif pour savoir si c'est général ;
+- signaler à hgaiser/ferriscope avec ces éléments.
 
-**Débloque :** SteamBox TASK-001.
-
-### Plan
-
-Tests du 07/12 avec la ds5.5 (ferriscope 0.5.1) dans SteamBox, FC 27, autorun surchargé puis remis d'origine :
-- **Crash corrigé** : en Wayland natif (`PROTON_ENABLE_WAYLAND=1`, `winewayland.drv` chargé), le jeu tient 2 puis 8 min, aucune erreur `wp_color_manager_v1` (avant : tué à ~10 s).
-- **Mais le HDR n'est jamais pris en compte** en Wayland natif : HDR activé en jeu et `DXVK_HDR=1` (posé par l'environnement de la session Steam), Moonshine ne journalise aucun `Content switched to HDR`.
-- **Couleurs criardes en Wayland natif, même en SDR** (`DXVK_HDR=0`) ; normales en X11 avec les mêmes réglages (`winex11.drv`). Ni le HDR, ni le jeu, ni OptiScaler (présent dans les deux cas) ne sont en cause.
-- Le code des descriptions de couleurs de ferriscope ne convertit rien pour une surface SDR : piste plutôt côté swapchain (format sRGB encodé deux fois ? couche WSI ferriscope ou WSI Wayland NVIDIA) que côté `colour_management.rs`.
-- Suite : journaux `MOONSHINE_LOG=info,ferriscope=debug` pendant une partie en Wayland natif (formats de swapchain, retour de la couche WSI) ; essayer un autre jeu en Wayland natif pour savoir si c'est général ; signaler en amont (ferriscope) avec ces éléments.
+Contournement : rester en X11 (défaut de l'appli « Steam Big Picture », `winewayland.drv=d`).
 
 ---
 ## TASK-006: Monitoring de la DualSense dans le panneau web

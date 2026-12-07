@@ -1,5 +1,27 @@
 # Done
 
+## TASK-010: ferriscope : erreur de protocole wp_color_manager_v1 qui tue les jeux Wine en Wayland natif
+**Priority:** P2 | **Tags:** ferriscope, wayland, bug, hdr, couleurs
+**Updated:** 2026-12-07 18:09
+
+Constaté le 07/12 dans SteamBox (appli « Steam Big Picture », session HDR, ferriscope v0.4.0 avec moonshine v0.21.0-ds5.4). FC 27 sous proton-cachyos 11 avec `PROTON_ENABLE_WAYLAND=1` démarre en Wayland natif, puis Wine est tué au bout d'environ 10 s :
+
+```
+err:waylanddrv:waylanddrv_unix_read_events Protocol error on wp_color_manager_v1#81 with code 1
+err:waylanddrv:wayland_read_events_thread Failed to read events from the compositor, terminating process
+```
+
+**Corrigé en amont (07/12) :** ferriscope v0.5.1 (commit 6fc3c4c, ticket https://github.com/hgaiser/ferriscope/issues/6 fermé), repris par Moonshine v0.22.0 et donc par la v0.22.0-ds5.5. Cause confirmée : le WSI du pilote Vulkan (swapchain SDR) et Wine (swapchain HDR) créent chacun un `wp_color_management_surface_v1` sur la même surface ; ferriscope en accepte maintenant un par liaison du gestionnaire. Un autre utilisateur confirme sur le ticket que ça marche.
+
+**Reste :** vérifier FC 27 en Wayland natif et en HDR une fois la ds5.5 dans SteamBox (couche WSI 0.5.1 avec le binaire).
+
+**Débloque :** SteamBox TASK-001.
+
+### Plan
+
+Validé le 07/12 avec la ds5.5 (ferriscope 0.5.1) : FC 27 en Wayland natif (`PROTON_ENABLE_WAYLAND=1`, `winewayland.drv` chargé) tient 2 puis 8 min sans erreur `wp_color_manager_v1` (avant : tué à ~10 s). Crash corrigé. En Wayland natif, les couleurs sont criardes et le HDR ne s'active pas : suivi à part (TASK-012). Autorun de FC 27 remis d'origine.
+
+---
 ## TASK-011: Fusionner Moonshine v0.22.0 (ferriscope 0.5.1, overlay de performances)
 **Priority:** P3 | **Tags:** release, amont, ferriscope
 **Updated:** 2026-12-07 17:29
