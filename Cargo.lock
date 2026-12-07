@@ -1308,12 +1308,13 @@ dependencies = [
 
 [[package]]
 name = "ferriscope"
-version = "0.4.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e72c82f8b77804fe2c2cdfeaeed94dbb0ed0c617e1530e6cfd9e6ac3ff6f93"
+checksum = "3532df34f596e6769175fef5ff8c32ff9dd1cdfac26a47ba536f279a29929c78"
 dependencies = [
  "bitflags",
  "ferriscope-smithay",
+ "libc",
  "png",
  "thiserror 2.0.19",
  "tracing",
@@ -2386,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "aes 0.9.2",
  "aes-gcm",
@@ -2463,7 +2464,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine-tools"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "async-shutdown",
  "clap",
@@ -2477,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "moonshine-ui"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "fec-rs",
  "futures-util",
