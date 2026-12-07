@@ -1,5 +1,31 @@
 # In Progress
 
+## TASK-008: Steam n'affiche que « Moonshine microphone » dans ses sorties audio
+**Priority:** P2 | **Tags:** audio, steam, bug
+**Updated:** 2026-12-07 17:23
+
+Constaté le 06/12 dans SteamBox (appli « Steam Big Picture »). Dans les paramètres son de Steam, la liste des sorties ne propose que « Moonshine microphone ». La sortie 5.1 « Moonshine virtual output » (`moonshine`) n'y figure pas. L'utilisateur l'y voyait auparavant avec Moonshine.
+
+**Ce qui marche quand même :** le son. Les jeux sortent sur la sortie par défaut `moonshine`. La chaîne 5.1 a été vérifiée de bout en bout le 06/12, canal par canal, jusqu'à la HDMI d'aibox.
+
+**Déjà écarté :**
+- la ds5.4 : même résultat en ds5.3, archive de la release remise en place pour le test. La réponse NoEntity à `SendObjectMessage` (commit amont f28297e) n'est donc pas en cause ;
+- aibox (client) : la liste vient du serveur Pulse de Moonshine, que Steam voit seul depuis le runtime privé du bac à sable.
+
+**Pistes :**
+- journaliser en debug les commandes Pulse que Steam envoie à l'ouverture des paramètres son (`GetSinkInfoList`, `GetCardInfoList`, `SendObjectMessage` et leurs chemins, `Subscribe`) ;
+- comparer les propriétés de la sortie virtuelle (`new_dummy` : pas de `device.class`, `device.api`, ni de carte) avec celles de la sortie DualSense, plus complètes ;
+- Steam lit-il les cartes (`GetCardInfoList`) plutôt que les sorties ? Moonshine n'en annonce peut-être aucune ;
+- `systemaudiomanager.txt` de Steam indique toujours le gestionnaire « default » ;
+- retrouver quand l'affichage marchait : avant le runtime privé de la ds5.3, Steam voyait le PipeWire du conteneur.
+
+### Plan
+
+- Cause probable trouvée le 07/12 : le micro (`SOURCE_INDEX = 1`) et la sortie principale (`new_dummy(1)`) ont le même index Pulse. PipeWire donne un index unique à chaque objet, et Steam (gestionnaire « default », `steamui_audio.txt` : `SinkAdded: 1048577` = 0x100000|1) range sorties et sources par index : le micro écrase la sortie. Avant la ds5.3, Steam voyait le PipeWire du conteneur, d'où « ça marchait avant ».
+- Correctif (`src/session/stream/audio/pulse_server/mod.rs`, commit après 2b6a9ad) : `SINK_INDEX = 1`, `SOURCE_INDEX = 2`, test `sinks_and_the_microphone_have_distinct_indices`. Bug aussi présent dans l'amont (commit 8e3d0e7) : à proposer à hgaiser/moonshine une fois validé.
+- Reste : vérifier en direct que Steam liste « Moonshine virtual output » (et la sortie DualSense, 1048592).
+
+---
 ## TASK-011: Fusionner Moonshine v0.22.0 (ferriscope 0.5.1, overlay de performances)
 **Priority:** P3 | **Tags:** release, amont, ferriscope
 **Updated:** 2026-12-07 17:18
