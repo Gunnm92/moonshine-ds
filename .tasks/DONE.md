@@ -1,5 +1,19 @@
 # Done
 
+## TASK-021: Vibrations HD perdues après 65 536 paquets (FC 27, 1 à 2 minutes)
+**Priority:** P1
+**Updated:** 2026-12-20 13:31
+
+Les paquets 0x5601/0x5602 partent en `UnreliableSequenced` sur le canal 8, numérotés sur 16 bits. Aucun paquet fiable ne passe sur ce canal, donc le numéro n'est jamais remis à zéro : après 65 535, l'ENet C du client jette tout (`seq <= incomingUnreliableSequenceNumber`) jusqu'à la fin de la session. Mesuré en direct sur FC 27 : environ 700 paquets/s, soit 94 s.
+
+### Plan
+
+Fait le 20/12, publié en `v0.22.0-ds5.11` :
+- `control/mod.rs` : paquets 0x5601/0x5602 envoyés en `Unsequenced` (`audio_packet`) ; le client les ordonne par leur numéro sur 32 bits.
+- Reproduit avec l'ENet de moonlight-common-c : 65 535 reçus sur 200 004 avant, tous après.
+- Essai réel sur FC 27 validé par l'utilisateur.
+
+---
 ## TASK-020: Adapter la DualSense USB aux manettes uhid de l'amont (virtual_pad)
 **Priority:** P2
 **Updated:** 2026-12-20 12:30

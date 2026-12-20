@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-021 — 2026-12-20
+**What:** Les vibrations HD ne s'arrêtent plus après 65 536 paquets (FC 27, environ 1 min 30) ; publié en ds5.11.
+**Decisions:** Envoi ENet `Unsequenced` : le client ordonne déjà par un numéro sur 32 bits, rien à changer chez lui.
+**Outcome:** Essai réel validé sur FC 27.
+
+---
+
 ## TASK-020 — 2026-12-20
 **What:** Manettes uhid de l'amont (f803a21) fusionnées, DualSense USB à part dans `input/usbip_pad.rs` ; publié en ds5.10.
 **Decisions:** Même interface que `VirtualPad` pour rester proche de l'amont ; notre file de retours non bloquante est gardée.
