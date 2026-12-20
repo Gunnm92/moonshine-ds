@@ -434,8 +434,16 @@ impl Default for AudioStats {
 	}
 }
 
-/// Sends an encrypted packet on the audio channel, unreliable: ENet drops it rather than
-/// retransmitting late audio.
+/// The ENet packet for DualSense audio: unreliable, so ENet drops it rather than retransmitting late
+/// audio, and unsequenced. ENet's sequenced mode numbers the packets of a channel with 16 bits and
+/// restarts only at a reliable packet, which this channel never has: the client's ENet would drop
+/// everything after 65535 packets, about a minute of haptics. The client orders the packets by the
+/// 32-bit sequence in their own header.
+fn audio_packet(packet: &[u8]) -> Packet {
+	Packet::new(packet, PacketMode::Unsequenced)
+}
+
+/// Sends an encrypted packet on the audio channel (see [`audio_packet`]).
 fn send_unreliable_to_peer(
 	host: &mut Host,
 	peer_id: tokio_enet::PeerId,
@@ -448,10 +456,7 @@ fn send_unreliable_to_peer(
 		&& peer.state() == PeerState::Connected
 	{
 		return peer
-			.send(
-				dualsense_audio::CHANNEL,
-				Packet::new(packet.as_slice(), PacketMode::UnreliableSequenced),
-			)
+			.send(dualsense_audio::CHANNEL, audio_packet(&packet))
 			.map_err(|e| tracing::warn!("Failed to send audio to peer: {e}"))
 			.is_ok();
 	}
@@ -844,7 +849,12 @@ async fn run_control_loop(
 
 #[cfg(test)]
 mod tests {
-	use super::{ControlMessage, ControlMessageType};
+	use super::{ControlMessage, ControlMessageType, PacketMode, audio_packet};
+
+	#[test]
+	fn audio_packets_do_not_stop_at_the_16_bit_sequence_limit() {
+		assert_eq!(audio_packet(&[0]).mode(), PacketMode::Unsequenced);
+	}
 
 	#[test]
 	fn input_data_rejects_a_truncated_event_length() {

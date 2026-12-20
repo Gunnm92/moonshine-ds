@@ -630,6 +630,16 @@ tactile. Essai sans client : `moonshine-pad-test --kind dualsense-usb`. Dans
 SteamBox, le noyau lit les mêmes valeurs pour les manettes uhid et USB, et la
 carte son est là. Essai en vraie session validé, fusionné dans `dualsense`.
 
+## Vibrations perdues après 65 536 paquets (20/12, TASK-021)
+
+FC 27 perdait les vibrations HD après une à deux minutes. Les paquets 0x5601 et
+0x5602 partaient en `UnreliableSequenced` : numéro sur 16 bits, remis à zéro
+seulement par un paquet fiable du même canal, et le canal 8 n'en a aucun. Après
+65 535 paquets (94 s à 700 paquets/s), l'ENet C du client jette tout jusqu'à la
+fin de la session. Ils partent maintenant en `Unsequenced` ; le client les
+ordonne par le numéro sur 32 bits de leur en-tête. Essai avec l'ENet de
+moonlight-common-c, 200 004 paquets : 65 535 reçus avant, tous après.
+
 ## Proposer la DualSense en amont (hgaiser/moonshine)
 
 Ouvert le 20/12 : demande hgaiser/moonshine#324 (étape 0), PR #325 (étape 1) et
