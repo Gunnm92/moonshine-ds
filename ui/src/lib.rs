@@ -281,7 +281,10 @@ pub async fn serve<B: Backend>(backend: Arc<B>, mut options: Options, logs: LogB
 		tasks.push(tokio::spawn(accept(listener, state.clone())));
 	}
 
-	Ok(UiServer { tasks, _alive: alive_tx })
+	Ok(UiServer {
+		tasks,
+		_alive: alive_tx,
+	})
 }
 
 fn snapshot_json(snapshot: &Snapshot) -> String {
@@ -826,7 +829,11 @@ mod tests {
 			std::future::pending::<()>().await;
 		});
 		tokio::task::yield_now().await;
-		assert_eq!(Arc::strong_count(&held), 2, "the connection holds it while the panel runs");
+		assert_eq!(
+			Arc::strong_count(&held),
+			2,
+			"the connection holds it while the panel runs"
+		);
 
 		drop(alive_tx);
 		for _ in 0..100 {
@@ -835,7 +842,11 @@ mod tests {
 			}
 			tokio::task::yield_now().await;
 		}
-		assert_eq!(Arc::strong_count(&held), 1, "the connection let go when the panel stopped");
+		assert_eq!(
+			Arc::strong_count(&held),
+			1,
+			"the connection let go when the panel stopped"
+		);
 	}
 
 	fn options(stream_host: Option<&str>, trusted: bool) -> Options {

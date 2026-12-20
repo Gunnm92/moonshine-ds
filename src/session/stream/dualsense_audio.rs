@@ -65,7 +65,7 @@ impl DualSenseAudioChunk {
 		let frames = tap.len() / 6;
 		let mut speaker = Vec::with_capacity(frames * 2);
 		let mut haptics = Vec::with_capacity(frames * 2);
-		for frame in tap.chunks_exact(6) {
+		for frame in tap.as_chunks::<6>().0 {
 			speaker.extend_from_slice(&[to_s16(frame[0]), to_s16(frame[1])]);
 			haptics.extend_from_slice(&[to_s16(frame[4]), to_s16(frame[5])]);
 		}
@@ -98,7 +98,7 @@ impl BurstProbe {
 		let Some(quiet_frames) = self.quiet_frames.get_mut(usize::from(chunk.controller)) else {
 			return;
 		};
-		for (i, frame) in chunk.haptics.chunks_exact(2).enumerate() {
+		for (i, frame) in chunk.haptics.as_chunks::<2>().0.iter().enumerate() {
 			if frame[0].unsigned_abs() > 500 || frame[1].unsigned_abs() > 500 {
 				if *quiet_frames >= 4800 {
 					let at = chunk.at + std::time::Duration::from_secs_f64(i as f64 / 48000.0);
@@ -240,7 +240,7 @@ impl SpeakerBinding {
 
 /// Number of frames in interleaved stereo `samples`, if it is 1..=`max` frames.
 fn frame_count(samples: &[i16], max: usize) -> Option<usize> {
-	if samples.len() % 2 != 0 {
+	if !samples.len().is_multiple_of(2) {
 		return None;
 	}
 	let frames = samples.len() / 2;

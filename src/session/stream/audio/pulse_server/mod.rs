@@ -430,6 +430,7 @@ fn pop_missing(missing: &mut i64, requested: &mut usize, min_req: usize, in_preb
 }
 
 impl PulseServer {
+	#[allow(clippy::too_many_arguments)]
 	pub fn spawn(
 		listener: std::os::unix::net::UnixListener,
 		sink_channels: AudioChannels,
@@ -1401,7 +1402,7 @@ mod dualsense_sink_tests {
 	fn sinks_and_the_microphone_have_distinct_indices() {
 		// Steam lists sinks and sources by index, as PipeWire numbers them: a shared index hides a sink.
 		assert_ne!(SOURCE_INDEX, SINK_INDEX);
-		assert!(SOURCE_INDEX < DS_SINK_BASE_INDEX && SINK_INDEX < DS_SINK_BASE_INDEX);
+		const { assert!(SOURCE_INDEX < DS_SINK_BASE_INDEX && SINK_INDEX < DS_SINK_BASE_INDEX) };
 	}
 
 	#[test]

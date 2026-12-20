@@ -279,7 +279,7 @@ pub(super) fn handle_command(
 			{
 				let mut fixed_spec = stream_spec;
 				fixed_spec.channels = ds.sample_spec.channels;
-				(fixed_spec, ds.channel_map.clone())
+				(fixed_spec, ds.channel_map)
 			} else if params.flags.fix_channels {
 				let mut fixed_spec = stream_spec;
 				fixed_spec.channels = server.sink_spec.channels as u8;
@@ -304,7 +304,7 @@ pub(super) fn handle_command(
 			let buffer = if to_dualsense.is_some() {
 				PlaybackBuffer::new_positional(
 					stream_spec,
-					stream_channel_map.clone(),
+					stream_channel_map,
 					SinkSpec::new(AudioChannels::Surround51),
 					DUALSENSE_CLOCK_RATE_HZ,
 				)
@@ -1029,14 +1029,13 @@ fn configure_buffer(attr: &mut pulse::stream::BufferAttr, spec: &pulse::SampleSp
 	// The default maximum leaves room for clients that write ahead of the requests: VLC queues
 	// about 1 s. Dropping that data makes it believe it plays too early, and it inserts silence
 	// forever. The target keeps its own limit, so the latency of the other clients is the same.
-	let target_limit;
-	if attr.max_length == u32::MAX {
+	let target_limit = if attr.max_length == u32::MAX {
 		attr.max_length = len_10ms * 200;
-		target_limit = len_10ms * 20;
+		len_10ms * 20
 	} else {
 		attr.max_length = attr.max_length.next_multiple_of(frame_size as u32).min(len_10ms * 100);
-		target_limit = attr.max_length;
-	}
+		attr.max_length
+	};
 
 	if attr.minimum_request_length == u32::MAX {
 		attr.minimum_request_length = (len_10ms / 2).next_multiple_of(frame_size as u32);

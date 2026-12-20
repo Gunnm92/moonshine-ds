@@ -472,7 +472,10 @@ async fn accept<B: Backend>(
 			incoming.refuse();
 			continue;
 		}
-		crate::spawn_scoped(&alive, session(incoming, backend.clone(), webtransport.clone(), access.clone()));
+		crate::spawn_scoped(
+			&alive,
+			session(incoming, backend.clone(), webtransport.clone(), access.clone()),
+		);
 	}
 }
 

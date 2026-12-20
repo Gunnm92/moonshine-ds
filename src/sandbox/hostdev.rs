@@ -301,8 +301,12 @@ mod tests {
 
 	#[test]
 	fn only_virtual_input_devices_are_foreign_virtual_inputs() {
-		assert!(!is_foreign_virtual_input(Path::new("/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/input/input3/event3")));
-		assert!(!is_foreign_virtual_input(Path::new("/nonexistent/devices/virtual/input/input9/event9")));
+		assert!(!is_foreign_virtual_input(Path::new(
+			"/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/input/input3/event3"
+		)));
+		assert!(!is_foreign_virtual_input(Path::new(
+			"/nonexistent/devices/virtual/input/input9/event9"
+		)));
 	}
 
 	#[test]
