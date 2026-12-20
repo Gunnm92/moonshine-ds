@@ -37,6 +37,15 @@ impl Feedback {
 		});
 	}
 
+	pub(crate) fn rumble_triggers(&self, command: RumbleTriggersCommand) {
+		self.update(command.id, |pending| {
+			if pending.rumble_triggers.len() == RUMBLE_QUEUE {
+				pending.rumble_triggers.remove(0);
+			}
+			pending.rumble_triggers.push(command);
+		});
+	}
+
 	pub(crate) fn led(&self, command: SetLedCommand) {
 		self.update(command.id, |pending| pending.led = Some(command));
 	}
@@ -75,6 +84,7 @@ pub(crate) struct PendingFeedback {
 	id: u16,
 	reset: bool,
 	rumble: Vec<RumbleCommand>,
+	rumble_triggers: Vec<RumbleTriggersCommand>,
 	led: Option<SetLedCommand>,
 	motion: Vec<EnableMotionEventCommand>,
 	trigger: Option<TriggerEffectCommand>,
@@ -90,6 +100,12 @@ impl PendingFeedback {
 		for command in self.rumble {
 			let payload = command.as_packet();
 			if dedupe.should_send((ControlMessageType::RumbleData as u16, self.id), &payload) {
+				send(&payload);
+			}
+		}
+		for command in self.rumble_triggers {
+			let payload = command.as_packet();
+			if dedupe.should_send((ControlMessageType::RumbleTriggers as u16, self.id), &payload) {
 				send(&payload);
 			}
 		}
@@ -164,6 +180,38 @@ impl RumbleCommand {
 		buffer[8..10].copy_from_slice(&self.id.to_le_bytes());
 		buffer[10..12].copy_from_slice(&self.low_frequency.to_le_bytes());
 		buffer[12..14].copy_from_slice(&self.high_frequency.to_le_bytes());
+
+		buffer
+	}
+}
+
+/// The strength of the motors in the triggers (Xbox impulse triggers).
+#[derive(Debug)]
+pub(crate) struct RumbleTriggersCommand {
+	pub id: u16,
+	pub left: u16,
+	pub right: u16,
+}
+
+impl RumbleTriggersCommand {
+	const HEADER_LENGTH: usize =
+		std::mem::size_of::<u16>() // Feedback type.
+		+ std::mem::size_of::<u16>() // Payload length.
+	;
+	const PAYLOAD_LENGTH: usize =
+		std::mem::size_of::<u16>() // ID of the gamepad.
+		+ std::mem::size_of::<u16>() // Left trigger.
+		+ std::mem::size_of::<u16>() // Right trigger.
+	;
+
+	pub fn as_packet(&self) -> [u8; Self::HEADER_LENGTH + Self::PAYLOAD_LENGTH] {
+		let mut buffer = [0u8; Self::HEADER_LENGTH + Self::PAYLOAD_LENGTH];
+
+		buffer[0..2].copy_from_slice(&(ControlMessageType::RumbleTriggers as u16).to_le_bytes());
+		buffer[2..4].copy_from_slice(&(Self::PAYLOAD_LENGTH as u16).to_le_bytes());
+		buffer[4..6].copy_from_slice(&self.id.to_le_bytes());
+		buffer[6..8].copy_from_slice(&self.left.to_le_bytes());
+		buffer[8..10].copy_from_slice(&self.right.to_le_bytes());
 
 		buffer
 	}
@@ -451,5 +499,32 @@ mod tests {
 		assert_eq!(drain(&feedback, &mut FeedbackDedupe::default()).len(), 1);
 		feedback.rumble(rumble(0, 5, 5));
 		assert_eq!(drain(&feedback, &mut FeedbackDedupe::default()).len(), 1);
+	}
+
+	#[test]
+	fn rumble_triggers_packet() {
+		let command = RumbleTriggersCommand {
+			id: 2,
+			left: 0x1234,
+			right: 0xFFFF,
+		};
+		assert_eq!(
+			command.as_packet(),
+			[0x00, 0x55, 0x06, 0x00, 0x02, 0x00, 0x34, 0x12, 0xFF, 0xFF]
+		);
+	}
+
+	#[test]
+	fn trigger_rumble_keeps_a_short_pulse_and_drops_repeats() {
+		let feedback = Feedback::default();
+		let mut dedupe = FeedbackDedupe::default();
+		let pulse = |left| RumbleTriggersCommand { id: 0, left, right: 0 };
+		for left in [500, 500, 0] {
+			feedback.rumble_triggers(pulse(left));
+		}
+		assert_eq!(
+			drain(&feedback, &mut dedupe),
+			[pulse(500).as_packet().to_vec(), pulse(0).as_packet().to_vec()]
+		);
 	}
 }

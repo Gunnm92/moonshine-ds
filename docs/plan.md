@@ -615,6 +615,21 @@ repris : pas encore publié, et en conflit avec notre code DualSense.
 Tests : 299/300 (`profiles::delete_removes_read_only_folders`, en root, sans
 rapport), interface 16/16, ds5-usbip 83/83.
 
+## Manettes uhid de l'amont (20/12, branche `virtual-pad`, pas publiée)
+
+Fusion de `f803a21` : inputtino disparaît, l'amont fait ses propres manettes
+(DualSense, DualShock 4, Switch Pro, Steam Controller, Xbox) dans
+`input/virtual_pad`. Notre DualSense USB est à part, dans `input/usbip_pad.rs`,
+avec la même interface (`update` sur un `PadState`) : `gamepad.rs` ne fait que
+choisir entre les deux. Elle sert pour tout profil DualSense, donc aussi pour
+une manette de type inconnu avec gyroscope (`motion_profile`).
+
+Gardé de notre version : la file de retours non bloquante et sans doublon (avec
+en plus les vibrations des gâchettes Xbox) et le suivi des doigts du pavé
+tactile. Essai sans client : `moonshine-pad-test --kind dualsense-usb`. Dans
+SteamBox, le noyau lit les mêmes valeurs pour les manettes uhid et USB, et la
+carte son est là. Reste à essayer en vraie session avant de fusionner.
+
 ## Proposer la DualSense en amont (hgaiser/moonshine)
 
 Ouvert le 20/12 : demande hgaiser/moonshine#324 (étape 0), PR #325 (étape 1) et
@@ -635,8 +650,8 @@ Points à savoir :
 - les messages de l'étape 5 ne sont lus que par notre client
   (`ds5-low-latency`) ; rien de tel trouvé dans moonlight-qt ;
 - hgaiser préfère la DualSense en Bluetooth (avis donné sur la PR #215) ;
-- l'amont a remplacé inputtino par son propre uhid (`f803a21`) : conflits dans
-  `Cargo.toml`, `feedback.rs`, `input/gamepad.rs` et `input/mod.rs` ;
+- l'amont a remplacé inputtino par son propre uhid (`f803a21`) : adaptation faite
+  dans la branche `virtual-pad`, base des étapes 3 et 4 ;
 - ne pas proposer le dédoublonnage des retours ni le pavé tactile (issus de la
   PR #215) ; correctif VLC (TASK-015) après la PR #313, qui touche au même tampon ;
 - licences : Moonshine BSD-2, ds5-usbip MIT ; aucun code GPL.

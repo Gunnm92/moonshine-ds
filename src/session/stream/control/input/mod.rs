@@ -29,6 +29,8 @@ mod keyboard;
 mod mouse;
 mod remap;
 mod touch;
+pub(crate) mod usbip_pad;
+pub(crate) mod virtual_pad;
 
 #[derive(FromRepr)]
 #[repr(u32)]
@@ -287,9 +289,9 @@ impl InputHandler {
 	}
 }
 
-/// Per-gamepad slot holding the inputtino wrapper, remap state, and rumble tracking.
+/// Per-gamepad slot holding the virtual pad, remap state, and rumble tracking.
 struct GamepadSlot {
-	/// The underlying inputtino joypad.
+	/// The virtual pad.
 	gamepad: Gamepad,
 
 	/// Hold-to-Home button remap state machine.
@@ -447,7 +449,6 @@ async fn run_gamepad_handler(
 					let mut gamepads = gamepads.lock().await;
 					gamepads[idx] = Some(new_slot);
 					feedback.forget(gamepad.index as u16);
-					tracing::info!("Gamepad {} connected.", gamepad.index);
 				}
 			},
 			InputEvent::GamepadTouch(gamepad_touch) => {
@@ -529,8 +530,8 @@ async fn run_gamepad_handler(
 				};
 
 				if needs_create {
-					tracing::debug!(
-						"Received update for gamepad {} before arrival, auto-creating default gamepad.",
+					tracing::info!(
+						"Received update for gamepad {} before its arrival, creating a default gamepad.",
 						gamepad_update.index
 					);
 					let synthetic_info = GamepadInfo::default_for_index(gamepad_update.index as u8);

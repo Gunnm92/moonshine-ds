@@ -1,5 +1,22 @@
 # In Progress
 
+## TASK-020: Adapter la DualSense USB aux manettes uhid de l'amont (virtual_pad)
+**Priority:** P2
+**Updated:** 2026-12-20 11:18
+
+Reprendre f803a21 (hgaiser : inputtino remplacé par des manettes uhid, module `virtual_pad`) dans une branche à part, `virtual-pad`, issue de `dualsense`. La DualSense USB (ds5-usbip) doit rester disponible à côté des manettes uhid. Pas de PR ni de release avant accord. Prépare l'étape 3 de hgaiser/moonshine#324.
+
+### Plan
+
+Code fait le 20/12 dans la branche `virtual-pad` (fusion de f803a21) :
+- `input/usbip_pad.rs` : DualSense USB avec la même interface que `VirtualPad` ; `gamepad.rs` proche de l'amont ; repli sur uhid conservé.
+- `feedback.rs` : notre file non bloquante, plus les vibrations des gâchettes Xbox ; suivi des doigts du pavé tactile conservé ; inputtino retiré.
+- `moonshine-pad-test --kind dualsense-usb` ajouté.
+- Vérifié : clippy, fmt, tests ; dans SteamBox, mêmes valeurs lues par le noyau pour les manettes uhid et USB, carte son présente.
+
+Reste : essai en vraie session (jeu, vibrations HD, pavé tactile, Steam), puis décider de la fusion dans `dualsense`.
+
+---
 ## TASK-017: Proposer le support DualSense en amont (hgaiser/moonshine)
 **Priority:** P3 | **Tags:** dualsense, upstream
 **Updated:** 2026-12-20 11:08

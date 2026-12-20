@@ -1,20 +1,14 @@
-use inputtino::{
-	BatteryState as InputtinoBatterState, DeviceDefinition, Joypad, JoypadMotionType, JoypadStickPosition, PS5Joypad,
-	SwitchJoypad, XboxOneJoypad,
-};
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use strum_macros::FromRepr;
 
 use super::touch::PointerEventKind;
+use super::usbip_pad::UsbipPad;
+use super::virtual_pad::{self, PadState, ProfileKind, TouchPoint, VirtualPad};
 use crate::session::stream::control::feedback::{
-	EnableMotionEventCommand, Feedback, RumbleCommand, SetLedCommand, TriggerEffectCommand,
+	EnableMotionEventCommand, Feedback, RumbleCommand, RumbleTriggersCommand, SetLedCommand, TriggerEffectCommand,
 };
-use crate::session::stream::dualsense_audio;
 
 /// Configuration for the hold-to-Home gamepad button remap.
 ///
@@ -55,11 +49,28 @@ impl Default for HomeButtonConfig {
 	}
 }
 
-/// How a PlayStation pad of the client is made on the host (moonshine-ds).
+/// The virtual pad for a client pad of unknown kind that has motion sensors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionProfile {
+	/// Such pads get an Xbox pad, and lose their motion sensors.
+	Off,
+	/// A DualSense (PS5) pad.
+	#[default]
+	Dualsense,
+	/// A DualShock 4 (PS4) pad.
+	Dualshock4,
+	/// A Switch Pro Controller.
+	SwitchPro,
+	/// A Steam Controller (the 2026 model). Only Steam and SDL see it: it has no kernel driver.
+	SteamController,
+}
+
+/// How a virtual DualSense is made on the host (moonshine-ds).
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DualSenseBackend {
-	/// A uhid DualSense (inputtino): no sound card, so no HD haptics or speaker.
+	/// A uhid DualSense: no sound card, so no HD haptics or speaker.
 	#[default]
 	Uhid,
 	/// A USB DualSense on vhci-hcd (USB/IP, crate `ds5-usbip`): HID and sound card under one USB
@@ -74,7 +85,16 @@ pub struct GamepadConfig {
 	/// Configuration for the hold-to-Home button remap.
 	pub home_button: HomeButtonConfig,
 
-	/// How the client's DualSense pads are made: "uhid" (default) or "usbip".
+	/// The virtual pad for a pad of unknown kind that has a gyroscope or an accelerometer:
+	/// `"dualsense"` (the default), `"dualshock4"`, `"switch_pro"`, `"steam_controller"` (Steam
+	/// and SDL only: no kernel driver binds it) or `"off"` (an Xbox pad without motion). The other
+	/// kinds decide their own virtual pad: Xbox pads get an Xbox pad (with no motion sensors, as on
+	/// a real Xbox pad), PlayStation pads a DualSense, Nintendo pads a Switch Pro Controller and
+	/// Steam pads a Steam Controller (Moonlight 6.2 and later report a Steam Deck's own controller as
+	/// a Steam pad, but not Steam's virtual Xbox pad, which Moonlight gets in the Deck's Game Mode).
+	pub motion_profile: MotionProfile,
+
+	/// How the virtual DualSense pads are made: "uhid" (default) or "usbip".
 	pub dualsense: DualSenseBackend,
 
 	/// The sysfs folder of vhci-hcd for "usbip" (default /sys/devices/platform/vhci_hcd.0).
@@ -89,6 +109,8 @@ pub(crate) enum GamepadKind {
 	Xbox = 0x01,
 	PlayStation = 0x02,
 	Nintendo = 0x03,
+	/// A Steam Controller or Steam Deck: an Xbox layout with touchpads and motion sensors.
+	Steam = 0x04,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -101,22 +123,25 @@ enum GamepadCapability {
 	_Rumble = 0x02,
 
 	/// Can rumble triggers.
-	_TriggerRumble = 0x04,
+	TriggerRumble = 0x04,
 
 	/// Reports touchpad events.
 	_Touchpad = 0x08,
 
 	/// Can report accelerometer events.
-	_Acceleration = 0x10,
+	Acceleration = 0x10,
 
 	/// Can report gyroscope events.
-	_Gyro = 0x20,
+	Gyro = 0x20,
 
 	/// Reports battery state.
 	_BatteryState = 0x40,
 
 	// Can set RGB LED state.
 	_RgbLed = 0x80,
+
+	/// Has two touchpads (left and right, such as a Steam Deck); touch events name the touchpad.
+	DualTouchpad = 0x100,
 }
 
 #[derive(Debug)]
@@ -162,9 +187,31 @@ impl GamepadInfo {
 		}
 	}
 
-	#[allow(dead_code)]
-	fn has_capability(&self, capability: &GamepadCapability) -> bool {
-		(self.capabilities & *capability as u16) != 0
+	fn has_capability(&self, capability: GamepadCapability) -> bool {
+		(self.capabilities & capability as u16) != 0
+	}
+
+	/// The virtual pad for this pad.
+	fn profile(&self, motion_profile: MotionProfile) -> ProfileKind {
+		match self.kind {
+			GamepadKind::Xbox => return ProfileKind::XboxOne,
+			GamepadKind::PlayStation => return ProfileKind::DualSense,
+			GamepadKind::Nintendo => return ProfileKind::SwitchPro,
+			GamepadKind::Steam => return ProfileKind::SteamController,
+			GamepadKind::Unknown => {},
+		}
+		let has_motion =
+			self.has_capability(GamepadCapability::Gyro) || self.has_capability(GamepadCapability::Acceleration);
+		if !has_motion {
+			return ProfileKind::XboxOne;
+		}
+		match motion_profile {
+			MotionProfile::Off => ProfileKind::XboxOne,
+			MotionProfile::Dualsense => ProfileKind::DualSense,
+			MotionProfile::Dualshock4 => ProfileKind::DualShock4,
+			MotionProfile::SwitchPro => ProfileKind::SwitchPro,
+			MotionProfile::SteamController => ProfileKind::SteamController,
+		}
 	}
 }
 
@@ -172,7 +219,9 @@ impl GamepadInfo {
 pub(crate) struct GamepadTouch {
 	pub index: u8,
 	event_kind: PointerEventKind,
-	// zero: [u8; 2], // Alignment/reserved
+	// zero: u8, // Alignment/reserved
+	/// The touchpad, for pads with two touchpads: 0 is the left one, 1 the right one.
+	touchpad: u8,
 	pointer_id: u32,
 	pub x: f32,
 	pub y: f32,
@@ -183,11 +232,12 @@ impl GamepadTouch {
 		const EXPECTED_SIZE: usize =
 			std::mem::size_of::<u8>()    // index
 			+ std::mem::size_of::<u8>()  // event_type
-			+ std::mem::size_of::<u16>() // zero
+			+ std::mem::size_of::<u8>()  // zero
+			+ std::mem::size_of::<u8>()  // touchpad
 			+ std::mem::size_of::<u32>() // pointer_id
 			+ std::mem::size_of::<f32>() // x
 			+ std::mem::size_of::<f32>() // y
-			+ std::mem::size_of::<f32>() // pressure (on the wire; unused by the DualSense)
+			+ std::mem::size_of::<f32>() // pressure (on the wire; unused by the pads)
 		;
 
 		if buffer.len() < EXPECTED_SIZE {
@@ -204,7 +254,8 @@ impl GamepadTouch {
 		Ok(Self {
 			index: buffer[0],
 			event_kind,
-			// zero: u16::from_le_bytes(buffer[2..4].try_into().unwrap()),
+			// zero: buffer[2],
+			touchpad: buffer[3],
 			pointer_id: u32::from_le_bytes(buffer[4..8].try_into().unwrap()),
 			x: f32::from_le_bytes(buffer[8..12].try_into().unwrap()).clamp(0.0, 1.0),
 			y: f32::from_le_bytes(buffer[12..16].try_into().unwrap()).clamp(0.0, 1.0),
@@ -273,10 +324,20 @@ impl GamepadUpdate {
 	}
 }
 
+/// Moonlight's motion types (`LI_MOTION_TYPE_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum MotionType {
+	/// m/s², gravity included.
+	Acceleration = 0x01,
+	/// Degrees per second.
+	Gyroscope = 0x02,
+}
+
 #[derive(Debug)]
 pub(crate) struct GamepadMotion {
 	pub index: u8,
-	motion_type: JoypadMotionType,
+	motion_type: MotionType,
 	// zero: [u8; 2], // Alignment/reserved
 	x: f32,
 	y: f32,
@@ -305,8 +366,8 @@ impl GamepadMotion {
 		Ok(Self {
 			index: buffer[0],
 			motion_type: match buffer[1] {
-				1 => JoypadMotionType::ACCELERATION,
-				2 => JoypadMotionType::GYROSCOPE,
+				1 => MotionType::Acceleration,
+				2 => MotionType::Gyroscope,
 				_ => {
 					tracing::warn!("Unknown gamepad motion type: {}", buffer[1]);
 					return Err(());
@@ -366,24 +427,34 @@ impl GamepadBattery {
 }
 
 pub(crate) struct Gamepad {
-	/// The underlying pad, used to inject button presses, stick positions,
-	/// triggers, touchpad events, and motion data.
-	gamepad: Backend,
-	/// The client pointers on the touchpad's two fingers.
+	/// The virtual pad that buttons, sticks, triggers, touchpad and motion go to.
+	pad: Pad,
+	/// The next touch contact number (7 bits).
+	next_touch_id: u8,
+	/// Where the client's touches go on the virtual pad.
+	touch_layout: TouchLayout,
+	/// The client pointers on the touchpad's two fingers ([`TouchLayout::Fingers`]).
 	touch_slots: TouchSlots,
-	/// A USB/IP pad's DualSense sink: its controller, and the token of its card's registration.
-	dualsense_card: Option<(u16, u64)>,
 }
 
-impl Drop for Gamepad {
-	fn drop(&mut self) {
-		if let Some((controller, token)) = self.dualsense_card.take() {
-			dualsense_audio::remove_card(controller, token);
+/// How the virtual pad is made.
+pub(crate) enum Pad {
+	Uhid(VirtualPad),
+	/// A USB DualSense (moonshine-ds).
+	Usbip(UsbipPad),
+}
+
+impl Pad {
+	/// Change the state and send it.
+	pub(crate) fn update(&self, change: impl FnOnce(&mut PadState)) {
+		match self {
+			Self::Uhid(pad) => pad.update(change),
+			Self::Usbip(pad) => pad.update(change),
 		}
 	}
 }
 
-/// Client pointer ids on the DualSense's two touchpad fingers (slots 0 and 1).
+/// Client pointer ids on a touchpad's two fingers (slots 0 and 1).
 #[derive(Default)]
 struct TouchSlots([Option<u32>; 2]);
 
@@ -404,443 +475,354 @@ impl TouchSlots {
 		Some(slot)
 	}
 
-	/// Frees every slot, returning the ones that were busy.
-	fn lift_all(&mut self) -> Vec<usize> {
-		let mut busy = Vec::new();
-		for (slot, pointer_id) in self.0.iter_mut().enumerate() {
-			if pointer_id.take().is_some() {
-				busy.push(slot);
-			}
-		}
-		busy
-	}
-
 	fn slot_of(&self, pointer_id: u32) -> Option<usize> {
 		self.0.iter().position(|id| *id == Some(pointer_id))
 	}
 }
 
-enum Backend {
-	/// An inputtino joypad (uinput or uhid).
-	Inputtino(inputtino::Joypad),
-	/// A USB/IP DualSense (moonshine-ds).
-	Usbip(ds5_usbip::pad::UsbipDualSense),
+/// Where the client's touches go on the virtual pad's touch points ([`PadState::touch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TouchLayout {
+	/// Each finger (pointer 0 and 1) has its own point on the whole touchpad.
+	Fingers,
+	/// Two touchpads on a pad with one: the left one is the touchpad's left half, the right one
+	/// its right half.
+	Halves,
+	/// The Steam Controller's trackpads: point 0 is the right one, point 1 the left one. A client
+	/// with one touchpad has only the right one.
+	Trackpads { dual: bool },
+}
+
+impl TouchLayout {
+	fn new(profile: ProfileKind, dual_touchpad: bool) -> Self {
+		match profile {
+			ProfileKind::SteamController => Self::Trackpads { dual: dual_touchpad },
+			_ if dual_touchpad => Self::Halves,
+			_ => Self::Fingers,
+		}
+	}
+
+	/// The touch point and the X position for a touch, or `None` to ignore the touch.
+	fn place(self, touch: &GamepadTouch) -> Option<(usize, f32)> {
+		let finger = usize::try_from(touch.pointer_id).ok()?;
+		match self {
+			Self::Fingers => (finger < 2).then_some((finger, touch.x)),
+			Self::Halves => match touch.touchpad {
+				pad @ (0 | 1) if finger == 0 => Some((usize::from(pad), (f32::from(pad) + touch.x) / 2.0)),
+				_ => None,
+			},
+			Self::Trackpads { dual: true } => match touch.touchpad {
+				0 if finger == 0 => Some((1, touch.x)),
+				1 if finger == 0 => Some((0, touch.x)),
+				_ => None,
+			},
+			Self::Trackpads { dual: false } => (finger == 0).then_some((0, touch.x)),
+		}
+	}
 }
 
 impl Gamepad {
 	/// `device_tag` becomes the start of the pad's `phys`, so the udev rule and the sandbox's device
-	/// task can recognize the session's pads. `uniq` keeps the MAC-like form, so the pad's identity
-	/// (Steam's saved settings, SDL's serial) stays the same.
+	/// task can recognize the session's pads. The pad's address (its `uniq`) depends only on its
+	/// index, so the pad's identity (Steam's saved settings, SDL's serial) stays the same.
 	pub async fn new(
 		info: &GamepadInfo,
 		feedback: Arc<Feedback>,
 		device_tag: &str,
 		config: &GamepadConfig,
 	) -> Result<Self, ()> {
-		if matches!(info.kind, GamepadKind::PlayStation) && config.dualsense == DualSenseBackend::Usbip {
-			match Self::new_usbip(info, feedback.clone(), device_tag, config).await {
-				Ok(gamepad) => return Ok(gamepad),
-				Err(e) => tracing::warn!("USB/IP DualSense unavailable ({e}); using a uhid DualSense."),
-			}
-		}
-
-		// inputtino parses this as a 6-octet MAC address (PS5 pairing info, SDL device linking).
-		let uniq = format!("00:11:22:33:00:{:02x}", info.index);
+		let kind = info.profile(config.motion_profile);
+		let mac = [0x00, 0x11, 0x22, 0x33, info.index, 0x00];
 		let phys = format!("{device_tag}{}", info.index);
-		// The udev rule recognizes the sandbox's input nodes by this name: inputtino does not set
-		// `phys` for uinput pads (Xbox, Switch), and the DualSense driver leaves it empty on its
-		// input devices. Games show the name that SDL or Steam give the vendor and product ID, so
-		// they do not show it.
-		let pad_name = |name: &str| format!("{name}{}", crate::sandbox::NAME_SUFFIX);
-		let xbox_name = pad_name("Moonshine XOne controller");
-		let playstation_name = pad_name("Moonshine PS5 controller");
-		let switch_name = pad_name("Moonshine Switch controller");
-		let definition = match info.kind {
-			GamepadKind::Unknown | GamepadKind::Xbox => {
-				DeviceDefinition::new(&xbox_name, 0x045e, 0x02dd, 0x0100, phys.as_str(), uniq.as_str())
-			},
-			GamepadKind::PlayStation => {
-				DeviceDefinition::new(&playstation_name, 0x054C, 0x0CE6, 0x8111, phys.as_str(), uniq.as_str())
-			},
-			GamepadKind::Nintendo => {
-				DeviceDefinition::new(&switch_name, 0x057e, 0x2009, 0x8111, phys.as_str(), uniq.as_str())
-			},
-		};
+		// The udev rule recognizes the sandbox's input nodes by this name or by the HID device's
+		// `phys`. Games show the name that SDL or Steam give the vendor and product ID instead.
+		let name = format!("{}{}", kind.name(), crate::sandbox::NAME_SUFFIX);
 
-		let mut gamepad = match info.kind {
-			GamepadKind::Unknown | GamepadKind::Xbox => Joypad::XboxOne(
-				XboxOneJoypad::new(&definition).map_err(|e| tracing::warn!("Failed to create gamepad: {e}"))?,
-			),
-			GamepadKind::PlayStation => {
-				let mut gamepad =
-					PS5Joypad::new(&definition).map_err(|e| tracing::warn!("Failed to create gamepad: {e}"))?;
-
-				gamepad.set_on_led({
-					let feedback = feedback.clone();
-					let index = info.index;
-					move |r, g, b| {
-						feedback.led(SetLedCommand {
-							id: index as u16,
-							rgb: (r as u8, g as u8, b as u8),
-						});
-					}
-				});
-
-				gamepad.set_on_trigger_effect({
-					let feedback = feedback.clone();
-					let index = info.index;
-					move |trigger_event_flags, type_left, type_right, left, right| {
-						let left: &[u8; 10] = if let Ok(left) = left.try_into() {
-							left
-						} else {
-							tracing::warn!("Couldn't convert left trigger effect.");
-							return;
-						};
-
-						let right: &[u8; 10] = if let Ok(right) = right.try_into() {
-							right
-						} else {
-							tracing::warn!("Couldn't convert right trigger effect.");
-							return;
-						};
-
-						// tracing::info!("Trigger effect: {:?} {:?} {:?} {:?}", type_left, type_right, left, right);
-
-						feedback.trigger_effect(TriggerEffectCommand {
-							id: index as u16,
-							trigger_event_flags,
-							type_left,
-							type_right,
-							left: left.to_owned(),
-							right: right.to_owned(),
-						});
-					}
-				});
-
-				// Enable gyro and accelerometer events.
-				feedback.motion(EnableMotionEventCommand {
-					id: info.index as u16,
-					report_rate: 100,
-					motion_type: JoypadMotionType::ACCELERATION as u8,
-				});
-				feedback.motion(EnableMotionEventCommand {
-					id: info.index as u16,
-					report_rate: 100,
-					motion_type: JoypadMotionType::GYROSCOPE as u8,
-				});
-
-				Joypad::PS5(gamepad)
-			},
-			GamepadKind::Nintendo => Joypad::Switch(
-				SwitchJoypad::new(&definition).map_err(|e| tracing::warn!("Failed to create gamepad: {e}"))?,
-			),
-		};
-
-		gamepad.set_on_rumble({
+		let id = u16::from(info.index);
+		let trigger_rumble = info.has_capability(GamepadCapability::TriggerRumble);
+		// The pads' threads write to the store without waiting for the control loop.
+		let on_feedback = {
 			let feedback = feedback.clone();
-			let index = info.index;
-			move |low_frequency, high_frequency| {
-				feedback.rumble(RumbleCommand {
-					id: index as u16,
-					low_frequency: low_frequency as u16,
-					high_frequency: high_frequency as u16,
+			move |event| {
+				// Only clients that say their pad has trigger motors expect trigger rumble.
+				if matches!(event, virtual_pad::Feedback::TriggerRumble { .. }) && !trigger_rumble {
+					return;
+				}
+				store_feedback(&feedback, id, event);
+			}
+		};
+		let usbip = if kind == ProfileKind::DualSense && config.dualsense == DualSenseBackend::Usbip {
+			UsbipPad::new(id, config.vhci_sysfs.as_deref(), on_feedback.clone())
+				.await
+				.map_err(|e| tracing::warn!("USB/IP DualSense unavailable ({e}); using a uhid DualSense."))
+				.ok()
+		} else {
+			None
+		};
+		let pad = match usbip {
+			Some(pad) => Pad::Usbip(pad),
+			None => Pad::Uhid(
+				VirtualPad::new(kind, &name, &phys, mac, on_feedback)
+					.map_err(|e| tracing::warn!("Failed to create gamepad: {e}"))?,
+			),
+		};
+		tracing::info!(
+			index = info.index,
+			client_kind = ?info.kind,
+			capabilities = format_args!("{:#06x}", info.capabilities),
+			profile = ?kind,
+			"Gamepad connected."
+		);
+
+		if kind.has_motion() {
+			// Ask the client for gyroscope and accelerometer events.
+			for motion_type in [MotionType::Acceleration, MotionType::Gyroscope] {
+				feedback.motion(EnableMotionEventCommand {
+					id,
+					report_rate: 100,
+					motion_type: motion_type as u8,
 				});
 			}
-		});
-
-		// The sandbox cannot recognize uinput pads by `phys`: tell it their nodes.
-		let nodes = match &gamepad {
-			Joypad::XboxOne(pad) => pad.get_nodes().ok(),
-			Joypad::Switch(pad) => pad.get_nodes().ok(),
-			_ => None,
-		};
-		if let Some(nodes) = nodes {
-			let nodes: Vec<String> = nodes.iter().map(|n| n.to_string_lossy().into_owned()).collect();
-			crate::sandbox::announce_nodes(device_tag, &nodes);
 		}
 
-		Ok(Self {
-			gamepad: Backend::Inputtino(gamepad),
-			touch_slots: TouchSlots::default(),
-			dualsense_card: None,
-		})
-	}
-
-	/// A USB/IP DualSense (moonshine-ds): its output reports go to the client as feedback, and its
-	/// nodes are announced to the sandbox (they carry no `phys` tag).
-	async fn new_usbip(
-		info: &GamepadInfo,
-		feedback: Arc<Feedback>,
-		device_tag: &str,
-		config: &GamepadConfig,
-	) -> Result<Self, String> {
-		use ds5_usbip::pad::{OutputEvent, UsbipDualSense};
-
-		let id = info.index as u16;
-		// Called from the USB/IP session's thread: the store is written without waiting for the
-		// control loop, so this never blocks that thread.
-		let writer = feedback.clone();
-		let on_output = Box::new(move |event: OutputEvent| match event {
-			OutputEvent::Rumble { low, high } => writer.rumble(RumbleCommand {
-				id,
-				low_frequency: low,
-				high_frequency: high,
-			}),
-			OutputEvent::Led { r, g, b } => writer.led(SetLedCommand { id, rgb: (r, g, b) }),
-			OutputEvent::TriggerEffect {
-				flags,
-				type_left,
-				type_right,
-				left,
-				right,
-			} => writer.trigger_effect(TriggerEffectCommand {
-				id,
-				trigger_event_flags: flags,
-				type_left,
-				type_right,
-				left,
-				right,
-			}),
-		});
-		let sysfs = config
-			.vhci_sysfs
-			.clone()
-			.unwrap_or_else(|| ds5_usbip::vhci::DEFAULT_SYSFS.to_string());
-		let log: ds5_usbip::LogFn = Some(Box::new(|line: &str| tracing::debug!("ds5-usbip: {line}")));
-
-		let (pad, nodes, card) = tokio::task::spawn_blocking(move || {
-			let pad = UsbipDualSense::new(&sysfs, on_output, None, log).map_err(|e| e.to_string())?;
-			// The kernel makes the HID, input and sound nodes after the USB enumeration; the
-			// motion and touchpad input devices come a little after the first ones.
-			let mut nodes = pad.sysfs_nodes(Duration::from_secs(3));
-			std::thread::sleep(Duration::from_millis(500));
-			for node in pad.sysfs_nodes(Duration::ZERO) {
-				if !nodes.contains(&node) {
-					nodes.push(node);
-				}
-			}
-			// The pad's sound card comes with its audio interface: look under the pad's own USB device.
-			let card = pad_card(Path::new(&sysfs), pad.port(), Duration::from_secs(5));
-			Ok::<_, String>((pad, nodes, card))
-		})
-		.await
-		.map_err(|e| e.to_string())??;
-
-		if nodes.is_empty() {
-			return Err("the kernel made no node for the pad".into());
-		}
-		let nodes: Vec<String> = nodes.iter().map(|n| n.to_string_lossy().into_owned()).collect();
-		tracing::info!(port = pad.port(), ?nodes, "USB/IP DualSense created.");
-		crate::sandbox::announce_nodes(device_tag, &nodes);
-
-		// The pad's DualSense sink appears for its controller while the pad is up (see `Drop`).
-		let dualsense_card = match card {
-			Some(card) => dualsense_audio::set_card(id, card).map(|token| (id, token)),
-			None => {
-				tracing::warn!(
-					"USB/IP DualSense {}: no sound card found; it gets no DualSense sink.",
-					info.index
-				);
-				None
+		match &pad {
+			// The device task recognizes the pad's nodes by their HID `phys`; tell it the nodes too,
+			// in case it cannot read that.
+			Pad::Uhid(pad) => {
+				let nodes = pad.nodes_waiter();
+				let device_tag = device_tag.to_string();
+				std::thread::spawn(move || {
+					let nodes = nodes();
+					tracing::debug!(?nodes, "Virtual gamepad nodes.");
+					crate::sandbox::announce_nodes(&device_tag, &nodes);
+				});
 			},
-		};
-
-		for motion_type in [JoypadMotionType::ACCELERATION, JoypadMotionType::GYROSCOPE] {
-			feedback.motion(EnableMotionEventCommand {
-				id,
-				report_rate: 100,
-				motion_type: motion_type as u8,
-			});
+			// A USB pad has no `phys` tag.
+			Pad::Usbip(pad) => crate::sandbox::announce_nodes(device_tag, pad.nodes()),
 		}
 
 		Ok(Self {
-			gamepad: Backend::Usbip(pad),
+			pad,
+			next_touch_id: 0,
+			touch_layout: TouchLayout::new(kind, info.has_capability(GamepadCapability::DualTouchpad)),
 			touch_slots: TouchSlots::default(),
-			dualsense_card,
 		})
 	}
 
 	/// Apply button flags to the gamepad.
 	pub fn set_pressed(&self, button_flags: u32) {
-		match &self.gamepad {
-			Backend::Inputtino(gamepad) => gamepad.set_pressed(button_flags as i32),
-			Backend::Usbip(pad) => pad.set_pressed(button_flags as i32),
-		}
+		self.pad.update(|state| state.buttons = button_flags);
 	}
 
 	/// Apply a gamepad update (sticks, triggers) to the device.
 	pub fn apply_update(&self, update: &GamepadUpdate) {
-		match &self.gamepad {
-			Backend::Inputtino(gamepad) => {
-				gamepad.set_stick(JoypadStickPosition::LS, update.left_stick.0, update.left_stick.1);
-				gamepad.set_stick(JoypadStickPosition::RS, update.right_stick.0, update.right_stick.1);
-				gamepad.set_triggers(update.left_trigger as i16, update.right_trigger as i16);
-			},
-			Backend::Usbip(pad) => {
-				use ds5_usbip::pad::Stick;
-				pad.set_stick(Stick::Left, update.left_stick.0, update.left_stick.1);
-				pad.set_stick(Stick::Right, update.right_stick.0, update.right_stick.1);
-				pad.set_triggers(update.left_trigger as i16, update.right_trigger as i16);
-			},
-		}
+		self.pad.update(|state| {
+			state.left_stick = update.left_stick;
+			state.right_stick = update.right_stick;
+			state.left_trigger = update.left_trigger;
+			state.right_trigger = update.right_trigger;
+		});
 	}
 
 	pub fn touch(&mut self, touch: &GamepadTouch) {
 		// Follow the touch lifecycle rather than pressure, which clients don't reliably fill in.
-		match touch.event_kind {
-			PointerEventKind::Down | PointerEventKind::Move => {
-				let Some(finger) = self.touch_slots.place(touch.pointer_id) else {
-					return;
-				};
-				let x = (touch.x * PS5Joypad::TOUCHPAD_WIDTH as f32) as u16;
-				let y = (touch.y * PS5Joypad::TOUCHPAD_HEIGHT as f32) as u16;
-				self.place_finger(finger as u32, x, y);
-			},
-			PointerEventKind::Up | PointerEventKind::Cancel => {
-				if let Some(finger) = self.touch_slots.lift(touch.pointer_id) {
-					self.release_finger(finger as u32);
-				}
-			},
+		let pressed = match touch.event_kind {
+			PointerEventKind::Down | PointerEventKind::Move => true,
+			PointerEventKind::Up | PointerEventKind::Cancel | PointerEventKind::HoverLeave => false,
 			PointerEventKind::CancelAll => {
-				for finger in self.touch_slots.lift_all() {
-					self.release_finger(finger as u32);
-				}
+				self.touch_slots = TouchSlots::default();
+				self.pad
+					.update(|state| state.touch.iter_mut().for_each(|point| point.active = false));
+				return;
 			},
-			PointerEventKind::Hover | PointerEventKind::ButtonOnly | PointerEventKind::HoverLeave => {},
-		}
-	}
-
-	fn place_finger(&self, finger: u32, x: u16, y: u16) {
-		match &self.gamepad {
-			Backend::Inputtino(Joypad::PS5(pad)) => pad.place_finger(finger, x, y),
-			Backend::Usbip(pad) => pad.place_finger(finger, x, y),
-			Backend::Inputtino(_) => {},
-		}
-	}
-
-	fn release_finger(&self, finger: u32) {
-		match &self.gamepad {
-			Backend::Inputtino(Joypad::PS5(pad)) => pad.release_finger(finger),
-			Backend::Usbip(pad) => pad.release_finger(finger),
-			Backend::Inputtino(_) => {},
-		}
+			// Hover and button-only events do not touch the pad.
+			PointerEventKind::Hover | PointerEventKind::ButtonOnly => return,
+		};
+		let place = if self.touch_layout == TouchLayout::Fingers {
+			// Clients number their pointers as they like: each one gets a free finger.
+			let finger = if pressed {
+				self.touch_slots.place(touch.pointer_id)
+			} else {
+				self.touch_slots.lift(touch.pointer_id)
+			};
+			finger.map(|finger| (finger, touch.x))
+		} else {
+			self.touch_layout.place(touch)
+		};
+		let Some((slot, x)) = place else {
+			return;
+		};
+		let next_touch_id = &mut self.next_touch_id;
+		self.pad.update(|state| {
+			let point = &mut state.touch[slot];
+			if !pressed {
+				point.active = false;
+				return;
+			}
+			if !point.active {
+				// A new contact gets a new number.
+				*next_touch_id = (*next_touch_id + 1) & 0x7F;
+				point.id = *next_touch_id;
+			}
+			*point = TouchPoint {
+				id: point.id,
+				active: true,
+				x,
+				y: touch.y,
+			};
+		});
 	}
 
 	pub fn set_motion(&self, motion: &GamepadMotion) {
-		match &self.gamepad {
-			Backend::Inputtino(Joypad::PS5(gamepad)) => {
-				gamepad.set_motion(
-					motion.motion_type,
-					motion.x.to_radians(),
-					motion.y.to_radians(),
-					motion.z.to_radians(),
-				);
-			},
-			Backend::Usbip(pad) => {
-				use ds5_usbip::pad::MotionKind;
-				// Moonlight sends the gyroscope in deg/s and the accelerometer in m/s^2: only the
-				// gyroscope is converted (to rad/s).
-				match motion.motion_type {
-					JoypadMotionType::GYROSCOPE => pad.set_motion(
-						MotionKind::Gyroscope,
-						motion.x.to_radians(),
-						motion.y.to_radians(),
-						motion.z.to_radians(),
-					),
-					_ => pad.set_motion(MotionKind::Acceleration, motion.x, motion.y, motion.z),
-				}
-			},
-			Backend::Inputtino(_) => {},
-		}
+		let values = [motion.x, motion.y, motion.z];
+		self.pad.update(|state| match motion.motion_type {
+			MotionType::Acceleration => state.accel = values,
+			MotionType::Gyroscope => state.gyro = values,
+		});
 	}
 
 	pub fn set_battery(&self, gamepad_battery: &GamepadBattery) {
-		match &self.gamepad {
-			Backend::Inputtino(Joypad::PS5(gamepad)) => {
-				let state = match gamepad_battery.battery_state {
-					BatteryState::Discharging => InputtinoBatterState::BATTERY_DISCHARGING,
-					BatteryState::Charging => InputtinoBatterState::BATTERY_CHARGHING,
-					BatteryState::Full => InputtinoBatterState::BATTERY_FULL,
-					BatteryState::NotPresent => return,
-					BatteryState::NotCharging => return,
-					BatteryState::Unknown => return,
-					_ => {
-						tracing::warn!("Unknown battery state: {:?}", gamepad_battery.battery_state);
-						return;
-					},
-				};
-				gamepad.set_battery(state, gamepad_battery.battery_percentage);
+		let battery_state = match gamepad_battery.battery_state {
+			BatteryState::Discharging => virtual_pad::BatteryState::Discharging,
+			BatteryState::Charging => virtual_pad::BatteryState::Charging,
+			BatteryState::Full => virtual_pad::BatteryState::Full,
+			BatteryState::NotPresent | BatteryState::NotCharging | BatteryState::Unknown => return,
+			BatteryState::PercentageUnknown => {
+				tracing::warn!("Unknown battery state: {:?}", gamepad_battery.battery_state);
+				return;
 			},
-			Backend::Usbip(pad) => {
-				use ds5_usbip::pad::Battery;
-				let state = match gamepad_battery.battery_state {
-					BatteryState::Discharging => Battery::Discharging,
-					BatteryState::Charging => Battery::Charging,
-					BatteryState::Full => Battery::Full,
-					_ => return,
-				};
-				pad.set_battery(state, gamepad_battery.battery_percentage);
-			},
-			Backend::Inputtino(_) => {},
-		}
-	}
-}
-
-/// The sysfs folder of the USB device of the pad on vhci port `port`: `usbN/N-(port+1)` under the
-/// vhci-hcd, as the kernel names the root hub's port (ds5-usbip makes its nodes the same way).
-fn usb_device_dir(sysfs: &Path, port: i32) -> Option<PathBuf> {
-	for entry in fs::read_dir(sysfs).ok()?.flatten() {
-		let name = entry.file_name();
-		let Some(bus) = name
-			.to_str()
-			.and_then(|name| name.strip_prefix("usb")?.parse::<u32>().ok())
-		else {
-			continue;
 		};
-		let dir = entry.path().join(format!("{bus}-{}", port + 1));
-		if dir.is_dir() {
-			return Some(dir);
-		}
-	}
-	None
-}
-
-/// The sysfs path (without `/sys`) of the sound card under the pad's USB device `port`, waiting up to
-/// `timeout` for the kernel to make it.
-fn pad_card(sysfs: &Path, port: i32, timeout: Duration) -> Option<String> {
-	let deadline = Instant::now() + timeout;
-	loop {
-		if let Some(card) = usb_device_dir(sysfs, port).and_then(|dir| card_under(&dir)) {
-			return Some(card);
-		}
-		if Instant::now() >= deadline {
-			return None;
-		}
-		std::thread::sleep(Duration::from_millis(50));
+		let percentage = gamepad_battery.battery_percentage;
+		self.pad.update(|state| {
+			state.battery_state = battery_state;
+			if percentage != 0xFF {
+				state.battery_percent = percentage.min(100);
+			}
+		});
 	}
 }
 
-/// The sound card of `device` (a USB device), as a sysfs path without `/sys`. The card is a
-/// `/sys/class/sound/cardN` link whose real path lies under the device.
-fn card_under(device: &Path) -> Option<String> {
-	let device = fs::canonicalize(device).ok()?;
-	for entry in fs::read_dir("/sys/class/sound").ok()?.flatten() {
-		if !entry.file_name().to_string_lossy().starts_with("card") {
-			continue;
-		}
-		let Ok(card) = fs::canonicalize(entry.path()) else {
-			continue;
-		};
-		if card.starts_with(&device) {
-			return Some(card.to_string_lossy().trim_start_matches("/sys").to_string());
-		}
+/// Keep a pad's feedback for the client.
+fn store_feedback(store: &Feedback, id: u16, event: virtual_pad::Feedback) {
+	use virtual_pad::Feedback as Event;
+
+	match event {
+		Event::Rumble {
+			low_frequency,
+			high_frequency,
+		} => store.rumble(RumbleCommand {
+			id,
+			low_frequency,
+			high_frequency,
+		}),
+		Event::TriggerRumble { left, right } => store.rumble_triggers(RumbleTriggersCommand { id, left, right }),
+		Event::Led { red, green, blue } => store.led(SetLedCommand {
+			id,
+			rgb: (red, green, blue),
+		}),
+		Event::TriggerEffect {
+			flags,
+			type_left,
+			type_right,
+			left,
+			right,
+		} => store.trigger_effect(TriggerEffectCommand {
+			id,
+			trigger_event_flags: flags,
+			type_left,
+			type_right,
+			left,
+			right,
+		}),
 	}
-	None
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{TouchSlots, usb_device_dir};
+	use super::*;
+
+	fn info(kind: u8, capabilities: u16) -> GamepadInfo {
+		let mut bytes = vec![0, kind];
+		bytes.extend_from_slice(&capabilities.to_le_bytes());
+		bytes.extend_from_slice(&0u32.to_le_bytes());
+		GamepadInfo::from_bytes(&bytes).unwrap()
+	}
+
+	#[test]
+	fn profile_follows_kind_and_motion() {
+		const GYRO: u16 = GamepadCapability::Gyro as u16;
+		const ACCEL: u16 = GamepadCapability::Acceleration as u16;
+		let off = MotionProfile::Off;
+		assert_eq!(info(0x01, GYRO).profile(off), ProfileKind::XboxOne);
+		assert_eq!(info(0x02, 0).profile(off), ProfileKind::DualSense);
+		assert_eq!(info(0x03, 0).profile(off), ProfileKind::SwitchPro);
+		assert_eq!(info(0x04, GYRO | ACCEL).profile(off), ProfileKind::SteamController);
+		assert_eq!(info(0x04, 0).profile(off), ProfileKind::SteamController);
+		assert_eq!(info(0x00, GYRO | ACCEL).profile(off), ProfileKind::XboxOne);
+
+		// Xbox pads stay Xbox pads, even with a gyroscope.
+		assert_eq!(info(0x01, GYRO).profile(MotionProfile::Dualsense), ProfileKind::XboxOne);
+		assert_eq!(
+			info(0x00, GYRO).profile(MotionProfile::Dualshock4),
+			ProfileKind::DualShock4
+		);
+		assert_eq!(
+			info(0x00, GYRO).profile(MotionProfile::SteamController),
+			ProfileKind::SteamController
+		);
+		assert_eq!(
+			info(0x00, ACCEL).profile(MotionProfile::Dualsense),
+			ProfileKind::DualSense
+		);
+		assert_eq!(
+			info(0x00, GYRO).profile(MotionProfile::SwitchPro),
+			ProfileKind::SwitchPro
+		);
+		// Without sensors, the kind decides; PlayStation, Nintendo and Steam pads keep their own.
+		assert_eq!(info(0x01, 0).profile(MotionProfile::Dualsense), ProfileKind::XboxOne);
+		assert_eq!(
+			info(0x03, GYRO).profile(MotionProfile::Dualsense),
+			ProfileKind::SwitchPro
+		);
+	}
+
+	fn touch(touchpad: u8, pointer_id: u32, x: f32) -> GamepadTouch {
+		let mut bytes = vec![0, 0x01, 0, touchpad];
+		bytes.extend(pointer_id.to_le_bytes());
+		for value in [x, 0.5, 1.0f32] {
+			bytes.extend(value.to_le_bytes());
+		}
+		GamepadTouch::from_bytes(&bytes).unwrap()
+	}
+
+	#[test]
+	fn touch_layouts() {
+		// One touchpad: each finger has its own point.
+		let fingers = TouchLayout::new(ProfileKind::DualSense, false);
+		assert_eq!(fingers.place(&touch(0, 1, 0.25)), Some((1, 0.25)));
+		assert_eq!(fingers.place(&touch(0, 2, 0.25)), None);
+		// Two touchpads on a DualSense: the halves of its touchpad.
+		let halves = TouchLayout::new(ProfileKind::DualSense, true);
+		assert_eq!(halves.place(&touch(0, 0, 0.5)), Some((0, 0.25)));
+		assert_eq!(halves.place(&touch(1, 0, 0.5)), Some((1, 0.75)));
+		// A Steam Controller: the left touchpad is point 1, the right one point 0.
+		let trackpads = TouchLayout::new(ProfileKind::SteamController, true);
+		assert_eq!(trackpads.place(&touch(0, 0, 0.5)), Some((1, 0.5)));
+		assert_eq!(trackpads.place(&touch(1, 0, 0.5)), Some((0, 0.5)));
+		// With one touchpad, it is the right trackpad.
+		let right = TouchLayout::new(ProfileKind::SteamController, false);
+		assert_eq!(right.place(&touch(0, 0, 0.5)), Some((0, 0.5)));
+		assert_eq!(right.place(&touch(0, 1, 0.5)), None);
+	}
+
+	#[test]
+	fn motion_profile_config() {
+		let config: GamepadConfig = toml::from_str("motion_profile = \"dualshock4\"").unwrap();
+		assert_eq!(config.motion_profile, MotionProfile::Dualshock4);
+		assert_eq!(GamepadConfig::default().motion_profile, MotionProfile::Dualsense);
+		let config: GamepadConfig = toml::from_str("motion_profile = \"off\"").unwrap();
+		assert_eq!(config.motion_profile, MotionProfile::Off);
+	}
 
 	#[test]
 	fn touch_slots_follow_the_pointers_and_free_them_on_lift() {
@@ -852,18 +834,12 @@ mod tests {
 		assert_eq!(slots.lift(20), Some(1));
 		assert_eq!(slots.lift(20), None, "a lifted pointer has no finger");
 		assert_eq!(slots.place(30), Some(1));
-		assert_eq!(slots.lift_all(), vec![0, 1]);
-		assert!(slots.lift_all().is_empty());
 	}
 
 	#[test]
-	fn usb_device_is_the_root_hub_port_under_its_bus() {
-		let root = std::env::temp_dir().join(format!("moonshine-usb-device-{}", std::process::id()));
-		let device = root.join("usb3").join("3-2");
-		std::fs::create_dir_all(&device).unwrap();
-		// Vhci port 1 is root hub port 2 (busid 3-2); port 0 has no device here.
-		assert_eq!(usb_device_dir(&root, 1), Some(device));
-		assert_eq!(usb_device_dir(&root, 0), None);
-		std::fs::remove_dir_all(&root).unwrap();
+	fn dualsense_backend_config() {
+		let config: GamepadConfig = toml::from_str("dualsense = \"usbip\"").unwrap();
+		assert_eq!(config.dualsense, DualSenseBackend::Usbip);
+		assert_eq!(GamepadConfig::default().dualsense, DualSenseBackend::Uhid);
 	}
 }
