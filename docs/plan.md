@@ -615,7 +615,7 @@ repris : pas encore publié, et en conflit avec notre code DualSense.
 Tests : 299/300 (`profiles::delete_removes_read_only_folders`, en root, sans
 rapport), interface 16/16, ds5-usbip 83/83.
 
-## Manettes uhid de l'amont (20/12, branche `virtual-pad`, pas publiée)
+## Manettes uhid de l'amont (20/12, v0.22.0-ds5.10)
 
 Fusion de `f803a21` : inputtino disparaît, l'amont fait ses propres manettes
 (DualSense, DualShock 4, Switch Pro, Steam Controller, Xbox) dans
@@ -628,7 +628,7 @@ Gardé de notre version : la file de retours non bloquante et sans doublon (avec
 en plus les vibrations des gâchettes Xbox) et le suivi des doigts du pavé
 tactile. Essai sans client : `moonshine-pad-test --kind dualsense-usb`. Dans
 SteamBox, le noyau lit les mêmes valeurs pour les manettes uhid et USB, et la
-carte son est là. Reste à essayer en vraie session avant de fusionner.
+carte son est là. Essai en vraie session validé, fusionné dans `dualsense`.
 
 ## Proposer la DualSense en amont (hgaiser/moonshine)
 
@@ -651,7 +651,7 @@ Points à savoir :
   (`ds5-low-latency`) ; rien de tel trouvé dans moonlight-qt ;
 - hgaiser préfère la DualSense en Bluetooth (avis donné sur la PR #215) ;
 - l'amont a remplacé inputtino par son propre uhid (`f803a21`) : adaptation faite
-  dans la branche `virtual-pad`, base des étapes 3 et 4 ;
+  dans ds5.10, base des étapes 3 et 4 ;
 - ne pas proposer le dédoublonnage des retours ni le pavé tactile (issus de la
   PR #215) ; correctif VLC (TASK-015) après la PR #313, qui touche au même tampon ;
 - licences : Moonshine BSD-2, ds5-usbip MIT ; aucun code GPL.

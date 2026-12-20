@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-020 — 2026-12-20
+**What:** Manettes uhid de l'amont (f803a21) fusionnées, DualSense USB à part dans `input/usbip_pad.rs` ; publié en ds5.10.
+**Decisions:** Même interface que `VirtualPad` pour rester proche de l'amont ; notre file de retours non bloquante est gardée.
+**Outcome:** Essai réel validé. Prêt pour l'étape 3 de hgaiser/moonshine#324.
+
+---
+
 ## TASK-019 — 2026-12-20
 **What:** Les 8 points de clippy du code DualSense sont corrigés, sans changement de comportement.
 **Outcome:** clippy passe sur tout le workspace ; pas de nouvelle release nécessaire.
