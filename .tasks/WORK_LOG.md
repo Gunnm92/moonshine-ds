@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-018 — 2026-12-20
+**What:** ferriscope 0.6.0 : notre correctif WSI (hgaiser/ferriscope#7) vient de l'amont, correctif local retiré.
+**Decisions:** rotation du stylet laissée vide (Moonlight ne l'envoie pas) ; manettes uhid de l'amont (`f803a21`) pas reprises.
+**Outcome:** v0.22.0-ds5.9 publiée et installée dans SteamBox ; essai en session à faire. Même jour : #324, #325, #326 ouvertes (TASK-017).
+
+---
+
 ## TASK-016 — 2026-12-20
 **What:** Un client Pulse qui ferme pendant une lecture ne fait plus boucler le serveur de son (son figé, arrêt de Moonshine après 10 s).
 **Outcome:** v0.22.0-ds5.8 publiée et installée dans SteamBox. Proposé en amont : hgaiser/moonshine#323.

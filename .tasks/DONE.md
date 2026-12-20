@@ -1,5 +1,20 @@
 # Done
 
+## TASK-018: ferriscope 0.6.0 : correctif WSI repris par l'amont
+**Priority:** P2 | **Tags:** ferriscope, upstream
+**Updated:** 2026-12-20 10:50
+
+La PR hgaiser/ferriscope#7 (pass-through gardé en Wayland natif) est fusionnée et publiée dans ferriscope v0.6.0 (20/12). Passer à cette version et retirer notre correctif local (`dist/ferriscope-patches`, ajout dans `dist/install-wsi.sh`).
+
+### Plan
+
+- ferriscope 0.6.0 (commit 4a24657) ; correctif WSI identique repris par l'amont, `dist/ferriscope-patches` retiré.
+- `PenEvent::rotation` à `None` : Moonlight n'envoie que la direction de l'inclinaison.
+- v0.22.0-ds5.9 publiée et installée dans SteamBox (binaire c3a66959…, couche ff06524b…) ; retour possible : `moonshine.ds58` et `libferriscope_wsi.so.ds56`.
+- Tests 299/300 (échec connu en root). Essai réel en session (HDR en Wayland natif) à faire par l'utilisateur.
+- Clippy (toolchain récente) : 8 points de style dans l'ancien code DualSense, à corriger avant de le proposer en amont.
+
+---
 ## TASK-016: Serveur Pulse : boucle sans fin quand un client ferme pendant une lecture (son figé, arrêt de Moonshine)
 **Priority:** P1 | **Tags:** audio, bug, amont
 **Updated:** 2026-12-20 09:43
