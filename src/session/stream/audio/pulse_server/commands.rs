@@ -245,15 +245,21 @@ pub(super) fn handle_command(
 				);
 			}
 			let mut stream_spec = params.sample_spec;
+			let mut requested_map = params.channel_map;
 			if stream_spec.format == pulse::SampleFormat::Invalid
-				&& let Some(format) = params.formats.iter().find_map(|f| match sample_spec_from_format(f) {
-					Ok(ss) => Some(ss),
+				&& let Some((spec, map)) = params.formats.iter().find_map(|f| match sample_spec_from_format(f) {
+					Ok(ss) => Some((ss, channel_map_from_format(f, ss.channels))),
 					Err(e) => {
 						tracing::warn!("rejecting invalid format: {:#}", e);
 						None
 					},
 				}) {
-				stream_spec = format;
+				stream_spec = spec;
+				// The extended API (pa_stream_new_extended, used by VLC) leaves the parameter's map
+				// empty. libpulse rejects a reply whose map does not have the spec's channel count.
+				if requested_map.num_channels() != spec.channels {
+					requested_map = map;
+				}
 			}
 
 			if !is_supported_format(stream_spec.format) {
@@ -279,7 +285,7 @@ pub(super) fn handle_command(
 				fixed_spec.channels = server.sink_spec.channels as u8;
 				(fixed_spec, server.sink_spec.channels.map())
 			} else {
-				(stream_spec, params.channel_map)
+				(stream_spec, requested_map)
 			};
 
 			let mut buffer_attr = params.buffer_attr;
@@ -889,6 +895,77 @@ fn sample_spec_from_format(f: &pulse::FormatInfo) -> Result<pulse::SampleSpec, E
 	})
 }
 
+/// The channel map of a format from the extended API: its `format.channel_map` property, or
+/// PulseAudio's usual order for that many channels when it is missing or unusable.
+fn channel_map_from_format(f: &pulse::FormatInfo, channels: u8) -> pulse::ChannelMap {
+	let named = f
+		.props
+		.get(pulse::Prop::FormatChannelMap)
+		.and_then(|map| sanitize_prop_str(map).ok())
+		.and_then(parse_channel_map)
+		.filter(|map| map.num_channels() == channels);
+	named.unwrap_or_else(|| default_channel_map(channels))
+}
+
+/// Parse `pa_channel_map_snprint`'s text (`front-left,front-right`), or the `mono` and `stereo`
+/// shorthands. `None` for more channels than a map holds, or an unknown position.
+fn parse_channel_map(text: &str) -> Option<pulse::ChannelMap> {
+	use pulse::ChannelPosition::*;
+
+	if text == "stereo" {
+		return Some(pulse::ChannelMap::stereo());
+	}
+	let positions = text
+		.split(',')
+		.map(|name| {
+			Some(match name.trim() {
+				"mono" => Mono,
+				"front-left" => FrontLeft,
+				"front-right" => FrontRight,
+				"front-center" => FrontCenter,
+				"rear-center" => RearCenter,
+				"rear-left" => RearLeft,
+				"rear-right" => RearRight,
+				"lfe" => Lfe,
+				"front-left-of-center" => FrontLeftOfCenter,
+				"front-right-of-center" => FrontRightOfCenter,
+				"side-left" => SideLeft,
+				"side-right" => SideRight,
+				"top-center" => TopCenter,
+				"top-front-left" => TopFrontLeft,
+				"top-front-right" => TopFrontRight,
+				"top-front-center" => TopFrontCenter,
+				"top-rear-left" => TopRearLeft,
+				"top-rear-right" => TopRearRight,
+				"top-rear-center" => TopRearCenter,
+				_ => return None,
+			})
+		})
+		.collect::<Option<Vec<_>>>()?;
+	(positions.len() <= 32).then(|| pulse::ChannelMap::new(positions))
+}
+
+fn default_channel_map(channels: u8) -> pulse::ChannelMap {
+	use pulse::ChannelPosition::*;
+
+	let order = [
+		FrontLeft,
+		FrontRight,
+		FrontCenter,
+		Lfe,
+		RearLeft,
+		RearRight,
+		SideLeft,
+		SideRight,
+	];
+	match channels {
+		1 => pulse::ChannelMap::mono(),
+		4 => pulse::ChannelMap::new([FrontLeft, FrontRight, RearLeft, RearRight]),
+		// Channels past the eighth have no usual position; a map holds 32 channels at most.
+		_ => pulse::ChannelMap::new((0..usize::from(channels.min(32))).map(|i| order.get(i).copied().unwrap_or(Mono))),
+	}
+}
+
 fn sanitize_prop_str(b: &[u8]) -> Result<&str, Error> {
 	let s = CStr::from_bytes_with_nul(b).map_err(|e| -> Error { format!("invalid string: {e}").into() })?;
 	let s = s
@@ -949,10 +1026,16 @@ fn configure_buffer(attr: &mut pulse::stream::BufferAttr, spec: &pulse::SampleSp
 	let frame_size = spec.channels as usize * sample_size;
 	let len_10ms = (frame_size * spec.sample_rate as usize / 100) as u32;
 
+	// The default maximum leaves room for clients that write ahead of the requests: VLC queues
+	// about 1 s. Dropping that data makes it believe it plays too early, and it inserts silence
+	// forever. The target keeps its own limit, so the latency of the other clients is the same.
+	let target_limit;
 	if attr.max_length == u32::MAX {
-		attr.max_length = len_10ms * 20;
+		attr.max_length = len_10ms * 200;
+		target_limit = len_10ms * 20;
 	} else {
 		attr.max_length = attr.max_length.next_multiple_of(frame_size as u32).min(len_10ms * 100);
+		target_limit = attr.max_length;
 	}
 
 	if attr.minimum_request_length == u32::MAX {
@@ -967,13 +1050,13 @@ fn configure_buffer(attr: &mut pulse::stream::BufferAttr, spec: &pulse::SampleSp
 	if attr.target_length == u32::MAX {
 		attr.target_length = (len_10ms * 6)
 			.next_multiple_of(attr.minimum_request_length)
-			.min(attr.max_length);
+			.min(target_limit);
 	} else {
 		attr.target_length = attr
 			.target_length
 			.next_multiple_of(attr.minimum_request_length)
 			.max(len_10ms * 6)
-			.min(attr.max_length);
+			.min(target_limit);
 
 		if attr.target_length < (attr.minimum_request_length * 2) {
 			attr.target_length = attr.minimum_request_length * 2;
@@ -1077,5 +1160,75 @@ mod tests {
 
 		assert_eq!(attr.target_length, 11520);
 		assert_eq!(attr.pre_buffering, 11520 + 4 - 2048);
+	}
+
+	/// VLC writes about 1 s ahead, whatever the target. Its data must fit, and the target of a
+	/// client that asks for more than 200 ms must not grow with the buffer.
+	#[test]
+	fn the_default_maximum_holds_a_second_without_raising_the_target() {
+		let spec = pulse::SampleSpec {
+			format: pulse::SampleFormat::S16Le,
+			channels: 2,
+			sample_rate: 48000,
+		};
+		let second = 48000 * 4;
+		let mut attr = pulse::stream::BufferAttr {
+			max_length: u32::MAX,
+			target_length: second,
+			pre_buffering: 0,
+			minimum_request_length: 7680,
+			fragment_size: 0,
+		};
+		configure_buffer(&mut attr, &spec);
+
+		assert_eq!(attr.max_length, 2 * second);
+		assert_eq!(attr.target_length, second / 5);
+	}
+
+	fn pcm_format(channels: &CStr, map: Option<&CStr>) -> pulse::FormatInfo {
+		let mut props = pulse::Props::new();
+		props.set(pulse::Prop::FormatSampleFormat, c"\"s16le\"");
+		props.set(pulse::Prop::FormatRate, c"48000");
+		props.set(pulse::Prop::FormatChannels, channels);
+		if let Some(map) = map {
+			props.set(pulse::Prop::FormatChannelMap, map);
+		}
+		pulse::FormatInfo {
+			encoding: pulse::FormatEncoding::Pcm,
+			props,
+		}
+	}
+
+	/// VLC's extended API puts the map in the format only. An empty map in the reply makes
+	/// libpulse fail with "Protocol error" (no sound in EmulationStation's videos).
+	#[test]
+	fn extended_formats_give_a_map_with_their_channel_count() {
+		let stereo = pcm_format(c"2", Some(c"\"front-left,front-right\""));
+		assert_eq!(channel_map_from_format(&stereo, 2), pulse::ChannelMap::stereo());
+
+		let swapped = pcm_format(c"2", Some(c"\"front-right,front-left\""));
+		assert_eq!(
+			channel_map_from_format(&swapped, 2),
+			pulse::ChannelMap::new([pulse::ChannelPosition::FrontRight, pulse::ChannelPosition::FrontLeft])
+		);
+	}
+
+	#[test]
+	fn a_missing_or_wrong_format_map_falls_back_to_the_usual_order() {
+		assert_eq!(
+			channel_map_from_format(&pcm_format(c"2", None), 2),
+			pulse::ChannelMap::stereo()
+		);
+		assert_eq!(
+			channel_map_from_format(&pcm_format(c"6", Some(c"\"front-left,front-right\"")), 6),
+			AudioChannels::Surround51.map()
+		);
+		assert_eq!(
+			channel_map_from_format(&pcm_format(c"2", Some(c"\"nowhere,front-left\"")), 2),
+			pulse::ChannelMap::stereo()
+		);
+		for channels in 1..=32 {
+			assert_eq!(default_channel_map(channels).num_channels(), channels);
+		}
 	}
 }
