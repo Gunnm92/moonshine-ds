@@ -656,6 +656,8 @@ fn pen_event(compositor: &CompositorInput, pen: &Pen) -> SeatEvent {
 		pressure: contact.then_some(value),
 		distance: (kind == PointerEventKind::Hover).then_some(value),
 		tilt,
+		// Moonlight's rotation is the direction of the tilt, not the roll of the pen's barrel.
+		rotation: None,
 		buttons,
 	})
 }

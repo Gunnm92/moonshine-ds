@@ -597,3 +597,46 @@ appliqué en attendant par `dist/install-wsi.sh` depuis
 `dist/ferriscope-patches/` (sauté s'il est déjà dans la version de ferriscope).
 Validé en direct : couleurs normales, HDR dès la création de la swapchain.
 Binaire inchangé depuis ds5.5 (74ae7b91…), couche e7be0141….
+
+## ferriscope 0.6.0 (20/12, v0.22.0-ds5.9)
+
+La PR hgaiser/ferriscope#7 est fusionnée et publiée dans ferriscope 0.6.0, à
+l'identique : `dist/ferriscope-patches` et l'ajout dans `dist/install-wsi.sh`
+sont retirés (script de nouveau égal à celui de l'amont). Seul changement de
+code : `PenEvent::rotation` laissé à `None`, car la rotation envoyée par
+Moonlight est la direction de l'inclinaison du stylet, pas sa rotation sur
+lui-même. Apports de 0.6.0 sans réglage : presse-papiers commun entre applis
+X11 et Wayland, images livrées avant la première fenêtre, mémoire vidéo libérée
+en plein écran direct.
+
+Le reste de `upstream/main` (`f803a21`, manettes uhid sans inputtino) n'est pas
+repris : pas encore publié, et en conflit avec notre code DualSense.
+
+Tests : 299/300 (`profiles::delete_removes_read_only_folders`, en root, sans
+rapport), interface 16/16, ds5-usbip 83/83.
+
+## Proposer la DualSense en amont (hgaiser/moonshine)
+
+Ouvert le 20/12 : demande hgaiser/moonshine#324 (étape 0), PR #325 (étape 1) et
+#326 (étape 2). Les étapes 3 à 5 attendent la réponse de hgaiser. La PR #323
+(client Pulse fermé pendant une lecture) est indépendante. Une PR par ligne,
+depuis `upstream/main` :
+
+| Étape | Contenu | Source | Dépend de |
+|---|---|---|---|
+| 0 | Demande de fonction : ce que l'amont accepterait (#324, ouverte) | — | — |
+| 1 | Manettes vues dans le bac à sable sans `CONFIG_PROC_CHILDREN` (Unraid) (#325, ouverte) | `ff13dea` | — |
+| 2 | Index Pulse propre au micro (sortie absente des réglages de Steam) (#326, ouverte) | `69d2d9c` | — |
+| 3 | Crate `ds5-usbip` (environ 4 800 lignes), ou bibliothèque séparée | `ds5-usbip/` | accord sur 0 |
+| 4 | Réglage `dualsense = "usbip"`, désactivé par défaut | à réadapter | 3 |
+| 5 | Vibrations HD et haut-parleur vers le client (`0x5601`, `0x5602`) | `dualsense_audio.rs` | 4, client compatible |
+
+Points à savoir :
+- les messages de l'étape 5 ne sont lus que par notre client
+  (`ds5-low-latency`) ; rien de tel trouvé dans moonlight-qt ;
+- hgaiser préfère la DualSense en Bluetooth (avis donné sur la PR #215) ;
+- l'amont a remplacé inputtino par son propre uhid (`f803a21`) : conflits dans
+  `Cargo.toml`, `feedback.rs`, `input/gamepad.rs` et `input/mod.rs` ;
+- ne pas proposer le dédoublonnage des retours ni le pavé tactile (issus de la
+  PR #215) ; correctif VLC (TASK-015) après la PR #313, qui touche au même tampon ;
+- licences : Moonshine BSD-2, ds5-usbip MIT ; aucun code GPL.
