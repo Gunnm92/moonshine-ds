@@ -13,6 +13,31 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-016 — 2026-12-20
+**What:** Un client Pulse qui ferme pendant une lecture ne fait plus boucler le serveur de son (son figé, arrêt de Moonshine après 10 s).
+**Outcome:** v0.22.0-ds5.8 publiée et installée dans SteamBox. Proposé en amont : hgaiser/moonshine#323.
+
+---
+
+## TASK-015 — 2026-12-20
+**What:** Les flux Pulse créés par l'API étendue (VLC, vidéos d'EmulationStation) ont du son.
+**Decisions:** channel_map lu dans le format ; max_length par défaut porté à 2 s, cible plafonnée à 200 ms.
+**Outcome:** Validé dans SteamBox par Moonlight. Reste à publier la release.
+
+---
+
+## TASK-005 — 2026-12-07
+**What:** Le haut-parleur de la DualSense fonctionne dans Longshot depuis le correctif du jeu.
+**Outcome:** Le problème venait du jeu (`hos_sdl_pad_audio_endpoint` renvoyait -1 sous Linux), rien à changer dans Moonshine.
+
+---
+
+## TASK-002 — 2026-12-07
+**What:** Validation en jeu terminée par l'utilisateur (F1 25, God of War, RIDE 6, Steam Input, HDR, latence, bips).
+**Outcome:** Reste le retard des retours haptiques quand il y a beaucoup d'effets, suivi dans TASK-013. TASK-001 abandonnée : sunshine-ds n'est plus maintenu.
+
+---
+
 ## TASK-012 — 2026-12-07
 **What:** Couleurs et HDR corrects pour Wine en Wayland natif : la couche WSI garde le pass-through (v0.22.0-ds5.6).
 **Decisions:** Patch appliqué par `dist/install-wsi.sh` en attendant hgaiser/ferriscope#7.

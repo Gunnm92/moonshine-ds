@@ -1,5 +1,19 @@
 # Backlog
 
+## TASK-014: Son de Steam Big Picture intermittent (rien / très bas) dans SteamBox
+**Priority:** P3 | **Tags:** audio
+**Updated:** 2026-12-07 21:35
+
+Constaté le 07/12 dans SteamBox (ds5.6), client Moonlight en 7.1 (mask 0x63f) : sur 6 lancements de Steam Big Picture, 2 sans son, 1 très bas, 3 normaux ; sans lien avec le lanceur (moonshine-app.sh ou commande directe) ni avec l'ordre d'arrivée du sink DualSense (réfuté). L'utilisateur pense à un concours de circonstances ; aucun souci en 7.1 ensuite.
+
+Pistes notées :
+- essai 3 : reconnexion Moonlight (RTSP à 21:27:52Z) avec reprise de la vidéo mais aucun « Starting audio stream » ;
+- le serveur Pulse acquitte `Subscribe` sans jamais émettre d'événement : un client (Steam) ne voit pas un sink ajouté après coup (DualSense USB/IP) ;
+- `pactl list sink-inputs` ne montre que les flux du client lui-même : pas d'outil pour voir les flux d'une appli de l'extérieur.
+
+À reprendre seulement si ça se reproduit.
+
+---
 ## TASK-006: Monitoring de la DualSense dans le panneau web
 **Priority:** P2 | **Tags:** dualsense, web
 **Updated:** 2026-12-06 04:45
@@ -7,13 +21,6 @@
 Idée du 05/12, reprise de la page « DualSense » de sunshine-ds : état en direct de chaque manette USB/IP (emplacement vhci, carte son, flux haptique/haut-parleur actif, débit, derniers retours), pour voir d'un coup d'œil si tout passe.
 
 Nommer l'emplacement « Emplacement USB (vhci) » et non « port » (pris pour un port réseau).
-
----
-## TASK-005: Haut-parleur de la DualSense dans Longshot
-**Priority:** P3 | **Tags:** dualsense, audio, amont
-**Updated:** 2026-12-06 04:45
-
-Non géré sous Linux (`hos_sdl_pad_audio_endpoint` renvoie -1), ticket envoyé avec correctif. En attente de l'amont.
 
 ---
 ## TASK-004: Micro de la DualSense en jeu
@@ -28,19 +35,5 @@ Idée du 02/12, pour plus tard. Aujourd'hui le micro de Moonshine ne vient que d
 - d'abord vérifier que le dongle expose bien une entrée (`arecord -l` sur le client).
 
 **Limite :** les jeux qui cherchent le micro rattaché à la manette (et non le micro par défaut) ne le trouveront pas, comme pour le haut-parleur de Longshot.
-
----
-## TASK-002: Validation en jeu
-**Priority:** P2 | **Tags:** validation
-**Updated:** 2026-12-06 04:45
-
-F1 25, God of War, RIDE 6, un jeu Steam Input, HDR, latence (`ds5-usbip/tests/latency/measure.py`), petits bips en jeu comparés à sunshine-ds.
-
----
-## TASK-001: Client moonlight-qt ds5.7 à vérifier en jeu
-**Priority:** P2 | **Tags:** validation, dualsense
-**Updated:** 2026-12-06 04:45
-
-Maintien du flux du dongle : vaut aussi pour sunshine-ds, à vérifier en jeu sous SteamBox actuel.
 
 ---

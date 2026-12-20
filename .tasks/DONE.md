@@ -1,5 +1,59 @@
 # Done
 
+## TASK-016: Serveur Pulse : boucle sans fin quand un client ferme pendant une lecture (son figé, arrêt de Moonshine)
+**Priority:** P1 | **Tags:** audio, bug, amont
+**Updated:** 2026-12-20 09:43
+
+Constaté le 20/12 à 10:17 dans SteamBox : « Session shutdown timed out after 10s — triggering application shutdown », Moonshine s'arrête et s6 le relance, la nouvelle session est coupée.
+
+Cause très probable : dans `PulseServer::recv`, une lecture de 0 octet (client parti) n'est pas traitée et la boucle repart sans fin. Le fil audio ne rend plus la main, l'encodeur attend ses trames et garde son jeton d'arrêt. Défaut présent en amont (v0.22.0). Reproduit avec des clients bruts : son bloqué dès le 9e.
+
+### Plan
+
+- pulse_server/mod.rs : une lecture de 0 octet ferme le client au lieu de boucler.
+- Test clients_that_close_during_a_read_do_not_hang_the_server : échoue sans la correction, passe avec. 299 tests sur 300, seul échec connu en root.
+- Commit 8186561, release v0.22.0-ds5.8 (binaire 684ef12c…, sans la sonde de TASK-013), installée dans SteamBox le 20/12 à 10:31 ; ancien binaire avec sonde : /usr/bin/moonshine.vlc015.
+- Proposé en amont : hgaiser/moonshine#323 (branche fix/pulse-client-eof), peut-être la cause de l'issue #308.
+
+---
+## TASK-015: Serveur Pulse : flux créés par l'API étendue refusés (VLC, vidéos d'EmulationStation muettes)
+**Priority:** P1 | **Tags:** audio, bug
+**Updated:** 2026-12-20 09:12
+
+Constaté le 20/12 dans SteamBox : les vidéos d'aperçu d'EmulationStation (libVLC, greffon pulse) n'ont pas de son ; VLC journalise « stream connection failure: Protocol error ». pacat et Wine passent.
+
+Cause : avec pa_stream_new_extended, sample_spec et channel_map sont vides, tout est dans `formats`. CreatePlaybackStream reprend le format de là mais renvoie le channel_map vide (0 canal) : libpulse refuse la réponse (ss.channels != cm.channels).
+
+### Plan
+
+Fait le 20/12, validé dans SteamBox par Moonlight (son des vidéos d'EmulationStation) :
+- commands.rs : channel_map lu dans le format de l'API étendue (repli sur l'ordre usuel) ; max_length par défaut 200 ms → 2 s, cible toujours plafonnée à 200 ms (VLC écrit ~1 s d'avance).
+- Commit 6464e30, release v0.22.0-ds5.7 publiée (binaire 5e2b0b1e…, sans la sonde de TASK-013, couche WSI de ds5.6). 298 tests sur 299, seul échec : delete_removes_read_only_folders, connu en root.
+- SteamBox prend la dernière release au prochain build (MOONSHINE_DS_TAG vide). En attendant, le conteneur garde le binaire 970f2e18… avec la sonde.
+
+---
+## TASK-005: Haut-parleur de la DualSense dans Longshot
+**Priority:** P3 | **Tags:** dualsense, audio, amont
+**Updated:** 2026-12-07 19:26
+
+Non géré sous Linux (`hos_sdl_pad_audio_endpoint` renvoie -1), ticket envoyé avec correctif. En attente de l'amont.
+
+### Plan
+
+Fonctionne depuis le correctif du jeu (constaté par l'utilisateur le 07/12) : le problème venait bien de Longshot (`hos_sdl_pad_audio_endpoint` renvoyait -1 sous Linux), rien à changer côté Moonshine.
+
+---
+## TASK-002: Validation en jeu
+**Priority:** P2 | **Tags:** validation
+**Updated:** 2026-12-07 19:25
+
+F1 25, God of War, RIDE 6, un jeu Steam Input, HDR, latence (`ds5-usbip/tests/latency/measure.py`), petits bips en jeu comparés à sunshine-ds.
+
+### Plan
+
+Validée en jeu par l'utilisateur le 07/12 : F1 25, God of War, RIDE 6, Steam Input, HDR, latence, bips. Reste le retard des retours haptiques quand il y a beaucoup d'effets, suivi à part (TASK-013).
+
+---
 ## TASK-012: Wine en Wayland natif sous ferriscope : couleurs criardes et HDR jamais activé
 **Priority:** P3 | **Tags:** ferriscope, wayland, hdr, couleurs
 **Updated:** 2026-12-07 18:24

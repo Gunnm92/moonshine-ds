@@ -1,5 +1,14 @@
 # Rejected
 
+## TASK-001: Client moonlight-qt ds5.7 à vérifier en jeu
+**Priority:** P2 | **Tags:** validation, dualsense
+**Updated:** 2026-12-07 19:23
+
+Maintien du flux du dongle : vaut aussi pour sunshine-ds, à vérifier en jeu sous SteamBox actuel.
+
+**Abandonnée le 07/12 :** sunshine-ds n'est plus maintenu, Moonshine fonctionne bien mieux.
+
+---
 ## TASK-009: Ouverture des sous-fenêtres de Steam dans une session Moonshine
 **Priority:** P2 | **Tags:** steam, bug, compositeur
 **Updated:** 2026-12-06 23:04
