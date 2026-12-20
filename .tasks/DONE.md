@@ -1,5 +1,18 @@
 # Done
 
+## TASK-019: Corriger les 8 points de clippy du code DualSense
+**Priority:** P3 | **Tags:** dualsense, upstream
+**Updated:** 2026-12-20 11:08
+
+`cargo clippy --workspace --all-targets --all-features -- -D warnings` (toolchain Arch du 20/12) signale 8 points dans `pulse_server/commands.rs`, `pulse_server/mod.rs` et `dualsense_audio.rs`. À corriger sans changer le comportement, avant de proposer ce code en amont (TASK-017).
+
+### Plan
+
+- 7 points corrigés dans le code (`commands.rs`, `mod.rs`, `dualsense_audio.rs`), comportement inchangé.
+- `PulseServer::spawn` (8 arguments) : `#[allow(clippy::too_many_arguments)]`, comme ailleurs en amont.
+- clippy sans erreur sur tout le workspace ; tests 299/300 (échec connu en root), ds5-usbip 83/83, interface 16/16.
+
+---
 ## TASK-018: ferriscope 0.6.0 : correctif WSI repris par l'amont
 **Priority:** P2 | **Tags:** ferriscope, upstream
 **Updated:** 2026-12-20 10:50

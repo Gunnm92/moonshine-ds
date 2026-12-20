@@ -13,6 +13,12 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-019 — 2026-12-20
+**What:** Les 8 points de clippy du code DualSense sont corrigés, sans changement de comportement.
+**Outcome:** clippy passe sur tout le workspace ; pas de nouvelle release nécessaire.
+
+---
+
 ## TASK-018 — 2026-12-20
 **What:** ferriscope 0.6.0 : notre correctif WSI (hgaiser/ferriscope#7) vient de l'amont, correctif local retiré.
 **Decisions:** rotation du stylet laissée vide (Moonlight ne l'envoie pas) ; manettes uhid de l'amont (`f803a21`) pas reprises.

@@ -2,7 +2,7 @@
 
 ## TASK-017: Proposer le support DualSense en amont (hgaiser/moonshine)
 **Priority:** P3 | **Tags:** dualsense, upstream
-**Updated:** 2026-12-20 10:50
+**Updated:** 2026-12-20 11:08
 
 Découpage en étapes 0 à 5, sources et points bloquants : `docs/plan.md`, section « Proposer la DualSense en amont ».
 
@@ -11,8 +11,9 @@ Ouvert le 20/12 : demande hgaiser/moonshine#324 (étape 0), PR #325 (étape 1, `
 ### Plan
 
 - Fait : #324, #325 et #326 ouvertes ; tests, fmt, clippy et doc passés en conteneur Arch.
+- Fait : points de clippy du code DualSense corrigés (TASK-019).
 - En attente de la réponse de hgaiser avant les étapes 3 à 5 (crate `ds5-usbip`, réglage, vibrations HD).
-- Avant l'étape 3 : corriger les 8 points de clippy du code DualSense et l'adapter à `virtual_pad` (`f803a21`).
+- Avant l'étape 3 : adapter le code DualSense à `virtual_pad` (`f803a21`).
 
 ---
 ## TASK-013: Retours haptiques en retard quand il y a beaucoup d'effets
