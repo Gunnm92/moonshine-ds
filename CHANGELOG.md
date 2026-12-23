@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Give the sandbox the session bus of `DBUS_SESSION_BUS_ADDRESS` when it is not `$XDG_RUNTIME_DIR/bus`, @Gunnm92
 - Let Steam Input make its virtual controllers on kernels without CUSE, such as Unraid's: the sandbox gets the real `/dev/uinput`, @Gunnm92
 - Send a DualSense's haptics in blocks of 1 ms, not 5 ms: the pad's sound card has a clock of its own, and the control stream does not wait before the first block. A block of 5 ms was also too large for Moonlight's packets (900 bytes), as was the speaker's, which now has 2.5 ms, @Gunnm92 (#336)
 - Let Wine and Proton open a gamepad that connects while a game runs: its device is ready when its name appears in the sandbox, @porkloin (#329)
