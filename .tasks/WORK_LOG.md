@@ -13,6 +13,13 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-024 — 2026-12-23
+**What:** `dualsense-pipewire` reprend le `main` de hgaiser (b0cda28) et les correctifs de conteneur du fork ; poussée sur `origin`, installée dans SteamBox.
+**Decisions:** Manette USB déclarée avant l'attache, car l'amont ne regarde chaque nœud qu'une fois prêt. Haptiques toujours en 1 ms.
+**Outcome:** Manette, reconnexion en jeu et redémarrage depuis le panneau validés dans SteamBox. Vibrations HD à tester chez l'utilisateur (TASK-023).
+
+---
+
 ## TASK-021 — 2026-12-20
 **What:** Les vibrations HD ne s'arrêtent plus après 65 536 paquets (FC 27, environ 1 min 30) ; publié en ds5.11.
 **Decisions:** Envoi ENet `Unsequenced` : le client ordonne déjà par un numéro sur 32 bits, rien à changer chez lui.

@@ -1,5 +1,21 @@
 # Done
 
+## TASK-024: dualsense-pipewire : reprendre le main amont et les correctifs de conteneur
+**Priority:** P2 | **Tags:** dualsense, upstream, conteneur
+**Updated:** 2026-12-23 18:25
+
+Mettre `dualsense-pipewire` à jour sur `upstream/main` (b0cda28 : #319 inotify, noms d'appareils uniques, règle libinput), puis reporter du fork ce qui manque encore pour tourner dans SteamBox.
+
+### Plan
+
+- `dualsense-pipewire` rebasée sur `upstream/main` b0cda28, 6 commits, poussée sur `origin` (7c77744). Ancienne branche : étiquette locale `sauvegarde-dualsense-pipewire-20261223`.
+- Manette USB enregistrée avant l'attache (`LocalAttachment::attach_with`), car `announce_nodes` n'existe plus en amont. Haptiques toujours en 1 ms, code inchangé.
+- Conteneur : vrai `/dev/uinput` sans CUSE, bus de `DBUS_SESSION_BUS_ADDRESS`, pas de contrôle d'inhibition si `inhibit_sleep = false`, arrêt avec le panneau ouvert. Le reste était déjà en amont. TouchSlots du fork non reporté (hors conteneur).
+- Tests, clippy et doc OK. Installée dans SteamBox le 23/12 (binaire 8f86790a) ; sauvegardes `/config/.config/moonshine-sauvegarde-20261223-essai1` (essai précédent) et `/config/.config/moonshine-sauvegarde-20261223` (ds5.11).
+- Validé en réel (GoW, GE-Proton 11-19, Mac) : manette reconnue, retour après coupure en pleine partie, deux redémarrages depuis le panneau (arrêt en 0,2 s, prêt en moins de 3 s).
+- Haptiques en jeu avec un client `0x8000` : suivi dans TASK-023.
+
+---
 ## TASK-021: Vibrations HD perdues après 65 536 paquets (FC 27, 1 à 2 minutes)
 **Priority:** P1
 **Updated:** 2026-12-20 13:31
