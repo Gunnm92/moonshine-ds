@@ -36,6 +36,7 @@ pub(crate) mod pad_sound;
 pub(crate) mod pointer;
 mod remap;
 mod touch;
+pub(crate) mod usbip_pad;
 pub(crate) mod virtual_pad;
 
 #[derive(FromRepr)]
