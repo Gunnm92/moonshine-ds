@@ -1,5 +1,65 @@
 # Done
 
+## TASK-017: Proposer le support DualSense en amont (hgaiser/moonshine)
+**Priority:** P3 | **Tags:** dualsense, upstream
+**Updated:** 2026-12-29 10:09
+
+Découpage en étapes 0 à 5, sources et points bloquants : `docs/plan.md`, section « Proposer la DualSense en amont ».
+
+Ouvert le 20/12 : demande hgaiser/moonshine#324 (étape 0), PR #325 (étape 1, `CONFIG_PROC_CHILDREN`) et #326 (étape 2, index du micro), rattachées à #324.
+
+### Plan
+
+- Terminé : la DualSense USB est dans le `main` de hgaiser (#347, fusionnée le 2026-12-28), et la demande #324 est fermée.
+- Fusionnées : #325, #337 à #340, #342 (haptiques en 1 ms), #347. Fermées sans fusion : #323 et #326, remplacées par le PipeWire privé par session (#328).
+- Essais restants : TASK-023.
+
+---
+## TASK-022: Tester les haptiques DualSense du main amont (653e84b)
+**Priority:** P2 | **Tags:** dualsense, upstream
+**Updated:** 2026-12-29 10:09
+
+hgaiser a ajouté sa version des haptiques DualSense (8a1ba32) : manette uhid Bluetooth et carte son 4 canaux PipeWire, sans `sysfs.path` ni parent USB. Vérifier quels jeux la font marcher (God of War, RIDE 6, F1 22 ; GE-Proton et proton-cachyos) avant de répondre sur hgaiser/moonshine#324.
+
+moonlight-qt ds5.7 annonce déjà `LI_CCAP_HAPTICS_PCM` (0x8000) et lit `0x5601` : pas de changement client pour les haptiques. Le haut-parleur (`0x5533`/`0x5535`) n'est pas lu.
+
+### Plan
+
+- Essais du 23/12 avec God of War Ragnarök, manette Bluetooth de l'amont (653e84b) : reconnue sous GE-Proton 11-19, flux 4 canaux presque muet ; pas reconnue sous proton-cachyos 11.0-20261204. Correction du 27/12 : ce jeu la voit aussi sous proton-cachyos si `libScePad.dll` de Sony est là où il la cherche.
+- Cause de l'écart : GE-Proton présente la DualSense Bluetooth comme USB (`PROTON_DUALSENSE_BT_AS_USB`), pas proton-cachyos.
+- Réponse publiée sur #324, puis manette USB fusionnée (#347). Les essais facultatifs restants (RIDE 6, F1 25) rejoignent TASK-023.
+
+---
+## TASK-026: Proposer la DualSense USB en option à hgaiser
+**Priority:** P2 | **Tags:** dualsense, upstream
+**Updated:** 2026-12-29 10:09
+
+Mettre `dualsense-pipewire` à jour sur le `main` amont (5b05702), avec le seul commit de la DualSense USB, et préparer la PR (#324). Aucune publication sans accord de l'utilisateur sur le texte.
+
+### Plan
+
+- **Fusionnée le 2026-12-28 : hgaiser/moonshine#347** (5683393 dans son `main`, pas encore dans une version publiée ; dernière : 0.24.0). hgaiser y a joué plusieurs heures avec une vraie DualSense, haptiques comprises.
+- Version fusionnée : manette USB par défaut (`dualsense = "usb"`), mais seulement pour un client qui annonce les haptiques HD (`0x8000`) ; les autres reçoivent la DualSense Bluetooth. Le code USB est dans Moonshine, la crate `ds5-usbip` n'est pas reprise.
+- Correction de la note du 27/12 (« la manette vibre normalement » sur Mac) : les essais suivants ont montré qu'avec la manette USB et un client sans haptiques HD, God of War ne vibre pas. D'où la règle ci-dessus. Avec GE-Proton, il faut en plus `PROTON_DUALSENSE_BT_AS_USB=0` (documenté dans `TIPS.md`).
+- La version finale n'a pas été essayée en jeu chez nous : suivi dans TASK-023.
+- DELOS par le VPN : ticket DELOS-STREAM/DELOS-apple#117, ouvert ; suivi dans TASK-023.
+
+---
+## TASK-025: Proposer à hgaiser les correctifs pour le fonctionnement en Docker
+**Priority:** P2 | **Tags:** upstream, conteneur
+**Updated:** 2026-12-23 19:03
+
+Quatre correctifs de `dualsense-pipewire` (TASK-024) sont utiles à tout Moonshine en conteneur, sans rapport avec la DualSense : `/dev/uinput` sans CUSE (b0d4fee), bus de `DBUS_SESSION_BUS_ADDRESS` (fb7055f), contrôle d'inhibition (83c2c71), arrêt avec le panneau ouvert (7c77744).
+
+### Plan
+
+- Quatre PR ouvertes et **fusionnées par hgaiser** le 23/12 :
+  - hgaiser/moonshine#337 (arrêt avec le panneau ouvert), #338 (bus de session), #339 (inhibition de veille) : telles quelles ;
+  - #340 (`/dev/uinput` sans CUSE) : avec son commit c46f132, seulement quand `/dev/cuse` n'existe pas, et seulement pour les manettes virtuelles (pas les claviers ou souris virtuels).
+- Contexte amont : Dockerfile refusé (#88), périphériques gérés par l'hôte refusés (#330). Des correctifs généraux et petits passent bien.
+- `dualsense-pipewire` : à la prochaine reprise du `main` amont, retirer ces quatre commits et garder la version de hgaiser pour `/dev/uinput`.
+
+---
 ## TASK-024: dualsense-pipewire : reprendre le main amont et les correctifs de conteneur
 **Priority:** P2 | **Tags:** dualsense, upstream, conteneur
 **Updated:** 2026-12-23 18:25

@@ -13,6 +13,20 @@ Top-level trace of completed work and key decisions. One entry per task moved to
 ---
 ```
 
+## TASK-026, TASK-022, TASK-017 — 2026-12-29
+**What:** La DualSense USB est dans le `main` de hgaiser (hgaiser/moonshine#347, fusionnée le 2026-12-28) ; toutes nos PR Moonshine sont traitées.
+**Decisions:** Manette USB par défaut, mais seulement pour les clients à haptiques HD : sinon God of War ne vibre pas du tout.
+**Outcome:** Version fusionnée pas encore essayée en jeu chez nous ; SteamBox et essais restants dans TASK-023.
+
+---
+
+## TASK-025 — 2026-12-23
+**What:** Quatre correctifs utiles en conteneur proposés à hgaiser et fusionnés le jour même (#337 à #340).
+**Decisions:** Une petite PR générale par correctif, sans parler de prise en charge de Docker (Dockerfile refusé en #88).
+**Outcome:** hgaiser a limité #340 aux noyaux sans CUSE et aux manettes virtuelles ; à reprendre dans `dualsense-pipewire`.
+
+---
+
 ## TASK-024 — 2026-12-23
 **What:** `dualsense-pipewire` reprend le `main` de hgaiser (b0cda28) et les correctifs de conteneur du fork ; poussée sur `origin`, installée dans SteamBox.
 **Decisions:** Manette USB déclarée avant l'attache, car l'amont ne regarde chaque nœud qu'une fois prêt. Haptiques toujours en 1 ms.
