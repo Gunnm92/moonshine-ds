@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Only a client that plays the DualSense's haptics gets the wired pad. The others get the Bluetooth one, as some games send only haptics to a wired DualSense, and the pad did not vibrate. With GE-Proton, these games also need `PROTON_DUALSENSE_BT_AS_USB=0`. See [TIPS.md](TIPS.md#get-rumble-on-a-dualsense-with-ge-proton), @Gunnm92 (#347)
 - Nightjar's **PC display scaling** now scales a whole KDE Plasma desktop, and all Wayland apps with their menus and dialogs, at the full resolution of the stream. X11 apps other than Steam are no longer scaled. (#362, @Arecsu)
 
+### Fixed
+
+- Fix the bitrate of Nightjar streams that fell to the lowest one and stayed there after a few lost frames, on a network with jitter such as a VPN or Wi-Fi.
+
 ## [v0.24.0] - 26-12-2026
 
 ### Added
