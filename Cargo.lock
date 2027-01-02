@@ -1447,8 +1447,7 @@ dependencies = [
 [[package]]
 name = "ferriscope-smithay"
 version = "0.7.3+dc1d71f"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0ee4ed8aa54e47c16d378aee4e755904d7eab5f38ac3b4fc7d5fba4676ab8c5"
+source = "git+https://github.com/Gunnm92/smithay?rev=1b6d185cdf68b6ff42bece97251eda56b8a3f59a#1b6d185cdf68b6ff42bece97251eda56b8a3f59a"
 dependencies = [
  "appendlist",
  "ash",

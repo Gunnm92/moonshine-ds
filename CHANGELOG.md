@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fix the bitrate of Nightjar streams that fell to the lowest one and stayed there after a few lost frames, on a network with jitter such as a VPN or Wi-Fi.
+- Fix the grey picture on an NVIDIA card without Resizable BAR, when the small part of its memory that the CPU can write to is full.
 
 ## [v0.24.0] - 26-12-2026
 
